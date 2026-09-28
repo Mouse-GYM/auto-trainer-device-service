@@ -7,6 +7,7 @@ using AutoTrainer.Api.Hub;
 using AutoTrainer.Api.MessageQueue;
 using AutoTrainer.Api.Models;
 using AutoTrainer.Api.Options;
+using AutoTrainer.Api.Video;
 using AutoTrainer.Api.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,6 +20,10 @@ builder.Services.AddSingleton<AutotrainerDevice>();
 builder.Services.AddSingleton<ICommandTaskQueue, CommandTaskQueue>();
 builder.Services.AddSingleton<IEmergencyQueue, EmergencyTaskQueue>();
 builder.Services.AddSingleton<DataWatcherService>();
+builder.Services.AddSingleton<IWebRtcPeerFactory, SipSorceryPeerFactory>();
+builder.Services.AddSingleton<IHostAddressResolver, DnsHostAddressResolver>();
+builder.Services.AddSingleton<LiveFeedRegistry>();
+builder.Services.AddSingleton<IWebRtcSessionManager, WebRtcSessionManager>();
 
 builder.Services.AddSingleton<ISqliteStorage, SqliteStorage>();
 builder.Services.AddDbContextFactory<DeviceDbContext>((sp, options) =>
@@ -36,6 +41,7 @@ builder.Services.AddHostedService<EmergencyWorker>();
 builder.Services.AddHostedService<ServiceHeartbeatWorker>();
 builder.Services.AddHostedService<DeviceUpdateWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DataWatcherService>());
+builder.Services.AddHostedService<LiveFeedStatusWorker>();
 
 // This is not secure for something other than an internal network, however that is the only deployment condition that we intend to support.
 builder.Services.AddCors(options =>
@@ -60,8 +66,13 @@ builder.Services.Configure<AutoTrainerOptions>(builder.Configuration.GetSection(
 builder.Services.Configure<MessageQueueOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(MessageQueueOptions.MessageQueue));
 builder.Services.Configure<CommandQueueOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(CommandQueueOptions.CommandQueue));
 builder.Services.Configure<DataOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(DataOptions.Data));
+builder.Services.Configure<WebRtcOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(WebRtcOptions.WebRtc));
 
 var app = builder.Build();
+
+// SIPSorcery logs through a static factory of its own and captures loggers in static fields on first use, so
+// this must run before any peer is created. Its level is Logging:LogLevel:SIPSorcery.
+SIPSorcery.LogFactory.Set(app.Services.GetRequiredService<ILoggerFactory>());
 
 var storage = app.Services.GetRequiredService<ISqliteStorage>();
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
@@ -111,6 +122,7 @@ app.MapDeviceEndpoints();
 app.MapReachEndpoints();
 app.MapSessionEndpoints();
 app.MapAnimalEndpoints();
+app.MapLiveFeedEndpoints();
 
 app.MapHub<MessageHub>("/messages");
 

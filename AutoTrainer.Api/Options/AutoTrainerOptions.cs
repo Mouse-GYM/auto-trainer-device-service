@@ -9,5 +9,7 @@
         public CommandQueueOptions? CommandQueue { get; set; }
 
         public DataOptions? Data { get; set; }
+
+        public WebRtcOptions? WebRtc { get; set; }
     }
 }

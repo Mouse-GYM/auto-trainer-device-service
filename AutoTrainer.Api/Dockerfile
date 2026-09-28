@@ -41,5 +41,7 @@ COPY ./entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
 
 EXPOSE 80 443
+# WebRTC media: one even UDP port per viewer, 8556-8564 for the default 5. Bypasses nginx; publish 1:1.
+EXPOSE 8556-8564/udp
 
 CMD ["./entrypoint.sh"]

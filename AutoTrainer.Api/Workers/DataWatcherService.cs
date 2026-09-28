@@ -10,6 +10,7 @@ public partial class DataWatcherService(AutotrainerDevice device, ILogger<DataWa
 
     private CancellationTokenSource? _reinitCts;
     private FileSystemWatcher? _imageWatcher;
+    private readonly WebImagePublisher _images = new(PngCompleteness.IsComplete, TimeProvider.System);
 
     private string? CurrentDeviceDataPath { get; set; }
 
@@ -19,10 +20,17 @@ public partial class DataWatcherService(AutotrainerDevice device, ILogger<DataWa
 
     private string? CurrentLatestWebImage { get; set; }
 
+    // Raised for every frame known to be fully written, before AutotrainerDevice's 2-second broadcast throttle.
+    // Deliberately independent of the still-image feed so that path can be removed without touching subscribers.
+    public event Action<string>? LatestFrameReady;
+
     private string DeviceId => device.Configuration.DeviceId;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Before the first scan or watcher event can produce an image.
+        _images.Published += PublishImage;
+
         while (!stoppingToken.IsCancellationRequested)
         {
             LogWaitingForConfiguration();
@@ -328,7 +336,15 @@ public partial class DataWatcherService(AutotrainerDevice device, ILogger<DataWa
 
         if (latestWebImageChanged)
         {
-            device.OnLatestWebImageChanged(CurrentLatestWebImage);
+            // The newest file found by a scan can be mid-write just like a newly created one.
+            if (CurrentLatestWebImage is not null)
+            {
+                _images.OnImageAppeared(CurrentLatestWebImage);
+            }
+            else
+            {
+                device.OnLatestWebImageChanged(null);
+            }
         }
     }
 
@@ -363,19 +379,26 @@ public partial class DataWatcherService(AutotrainerDevice device, ILogger<DataWa
     {
         try
         {
-            // Serve the previous image (N-1) since we know it's fully written.
-            // The newly detected image (N) may still be mid-write.
-            var previous = CurrentLatestWebImage;
             CurrentLatestWebImage = e.FullPath;
-
-            if (previous is not null)
-            {
-                device.OnLatestWebImageChanged(previous);
-            }
+            _images.OnImageAppeared(e.FullPath);
         }
         catch (Exception ex)
         {
             LogImageCreationError(ex, e.FullPath);
+        }
+    }
+
+    // Runs under the publisher's lock, and both targets only queue work, so nothing here blocks.
+    private void PublishImage(string path)
+    {
+        try
+        {
+            device.OnLatestWebImageChanged(path);
+            LatestFrameReady?.Invoke(path);
+        }
+        catch (Exception ex)
+        {
+            LogImageCreationError(ex, path);
         }
     }
 

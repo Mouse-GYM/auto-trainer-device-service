@@ -1,4 +1,5 @@
 ﻿global using System.Globalization;
+global using System.Net;
 global using System.Text.Json;
 global using System.Text.Json.Serialization;
 global using System.Threading.Channels;
@@ -10,7 +11,10 @@ global using Microsoft.Extensions.Options;
 global using NetMQ;
 global using NetMQ.Sockets;
 
+global using SIPSorcery.Net;
+global using SIPSorceryMedia.Abstractions;
 global using SkiaSharp;
+global using Vpx.Net;
 
 global using Amazon;
 global using Amazon.Runtime;

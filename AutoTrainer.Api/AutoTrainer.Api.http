@@ -8,3 +8,13 @@ Accept: application/json
 GET {{AutoTrainer.Api_HostAddress}}/device/cage/latest
 
 ###
+
+GET {{AutoTrainer.Api_HostAddress}}/livefeeds
+Accept: application/json
+
+###
+
+GET {{AutoTrainer.Api_HostAddress}}/livefeeds/cage
+Accept: application/json
+
+###

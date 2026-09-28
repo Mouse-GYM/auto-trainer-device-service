@@ -2,6 +2,7 @@
 using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Models;
 using AutoTrainer.Api.ApiTypes;
+using AutoTrainer.Api.Video;
 
 namespace AutoTrainer.Api.Hub;
 
@@ -77,9 +78,14 @@ public interface IMessageHub
     Task WebImagesPath(string? path);
 
     Task LatestWebImage(string? path);
+
+    // Edge-triggered liveness of a live feed. Each push is the feed's current state, not a toggle.
+    Task LiveFeedStatus(LiveFeedStatusDto status);
 }
 
-public class MessageHub : Hub<IMessageHub>
+// OnDisconnectedAsync cannot take method-injected services, so the session manager comes in through the
+// constructor.
+public class MessageHub(IWebRtcSessionManager liveFeedSessions) : Hub<IMessageHub>
 {
     public async Task RequestCommand(HubCommandRequest request, ICommandTaskQueue queue)
     {
@@ -89,5 +95,30 @@ public class MessageHub : Hub<IMessageHub>
             new ApiCommandRequest(request.Command, request.CustomCommand, request.Nonce, request.Data));
 
         await Clients.All.CommandRequested(request);
+    }
+
+    // Per-caller request/response, unlike every other member here. The expected failures (disabled, unknown
+    // feed, at capacity, bad offer) come back in the result rather than as a HubException.
+    public Task<LiveFeedStartResult> StartLiveFeed(LiveFeedOffer offer) =>
+        liveFeedSessions.CreateSessionAsync(offer.FeedId, Context.ConnectionId, offer.Sdp);
+
+    public Task AddLiveFeedIceCandidate(LiveFeedIceCandidate candidate)
+    {
+        liveFeedSessions.AddIceCandidate(candidate.SessionId, candidate);
+        return Task.CompletedTask;
+    }
+
+    public Task StopLiveFeed(string sessionId)
+    {
+        liveFeedSessions.CloseSession(sessionId);
+        return Task.CompletedTask;
+    }
+
+    public override Task OnDisconnectedAsync(Exception? exception)
+    {
+        // A browser that closes the tab never sends StopLiveFeed; without this its port stays taken until the
+        // peer connection's own state change fires, which can be tens of seconds.
+        liveFeedSessions.CloseSessionsFor(Context.ConnectionId);
+        return base.OnDisconnectedAsync(exception);
     }
 }
