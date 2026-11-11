@@ -21,7 +21,7 @@ public class DtoSerializationTests
         IntertrialDetectionSaveAt: null, IntertrialDetectionSaveLocation: null, IntertrialDetectionSaveError: null,
         IntertrialPelletShift: null, RightHandReachEventCount: 2, RawReachEventCount: 3,
         HandReachEventCount: 4, OtherReachEventCount: 5,
-        FoodConsumed: 4, SuccessfulReaches: 5, TotalReaches: 6, RhMaxVpList: "[[1,2,3]]",
+        FoodConsumed: 4, SuccessfulReaches: 5, TotalReaches: 6, RhMaxVpList: [[1, 2, 3], null],
         RightHandReaches: rightHandReaches);
 
     [Fact]
@@ -39,7 +39,7 @@ public class DtoSerializationTests
         Assert.Contains("\"rawReachEventCount\":3", json);
         Assert.Contains("\"handReachEventCount\":4", json);
         Assert.Contains("\"otherReachEventCount\":5", json);
-        Assert.Contains("\"rhMaxVpList\":\"[[1,2,3]]\"", json);
+        Assert.Contains("\"rhMaxVpList\":[[1,2,3],null]", json);
         Assert.Contains("\"batchId\":", json);
     }
 
@@ -70,7 +70,7 @@ public class DtoSerializationTests
     [Fact]
     public void IntertrialResultDto_CarriesTheKeysScalarsAndAllThreeLists()
     {
-        var dto = new IntertrialResultDto("session-1", 7, "batch-1", 4, 5, 6, "[[1,2,3]]",
+        var dto = new IntertrialResultDto("session-1", 7, "batch-1", 4, 5, 6, [[1, 2, 3], null],
             [new Api.ApiTypes.ReachEvent { Init = 1 }], [new Api.ApiTypes.ReachEvent { Init = 2 }], []);
 
         var json = JsonSerializer.Serialize(dto, JsonDefaults.CamelCase);
@@ -79,7 +79,7 @@ public class DtoSerializationTests
         Assert.Contains("\"trialId\":7", json);
         Assert.Contains("\"batchId\":\"batch-1\"", json);
         Assert.Contains("\"foodConsumed\":4", json);
-        Assert.Contains("\"rhMaxVpList\":\"[[1,2,3]]\"", json);
+        Assert.Contains("\"rhMaxVpList\":[[1,2,3],null]", json);
         Assert.Contains("\"rawReachEvents\":[{", json);
         Assert.Contains("\"handReachEvents\":[{", json);
         Assert.Contains("\"otherReachEvents\":[]", json);

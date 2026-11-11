@@ -125,6 +125,22 @@ public class EndpointHandlerTests
     }
 
     [Fact]
+    public async Task GetIntertrialResults_BadWindow_Returns400()
+    {
+        var result = await IntertrialResultEndpoints.GetIntertrialResults(within: "banana", animal: null,
+            page: null, pageSize: null, device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+        Assert.IsType<BadRequest<string>>(result);
+    }
+
+    [Fact]
+    public async Task GetIntertrialResultsCount_BadWindow_Returns400()
+    {
+        var result = await IntertrialResultEndpoints.GetIntertrialResultsCount(within: "banana", animal: null,
+            device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+        Assert.IsType<BadRequest<string>>(result);
+    }
+
+    [Fact]
     public async Task GetSession_UnsupportedSortField_Returns400()
     {
         // Expand + sort validation run before any resolution/store access, so the collaborators are never touched.

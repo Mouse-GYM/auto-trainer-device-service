@@ -1,4 +1,6 @@
+using AutoTrainer.Api.ApiTypes;
 using AutoTrainer.Api.Data.Entities;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace AutoTrainer.Api.Data;
 
@@ -55,6 +57,15 @@ public class AnimalDbContext : AppDbContext
             // a trial has at most one result.
             e.HasOne(x => x.Trial).WithOne(t => t.IntertrialResult)
                 .HasForeignKey<IntertrialResult>(x => x.TrialId).IsRequired();
+            // The comparer compares by serialized value: EF's default for a converted reference type is
+            // reference equality, which would miss an in-place edit to the list.
+            e.Property(x => x.RhMaxVpList).HasConversion(
+                v => RhMaxVpToJson(v),
+                v => RhMaxVpFromJson(v),
+                new ValueComparer<IReadOnlyList<IReadOnlyList<double>?>?>(
+                    (a, b) => RhMaxVpToJson(a) == RhMaxVpToJson(b),
+                    v => RhMaxVpToJson(v).GetHashCode(),
+                    v => RhMaxVpFromJson(RhMaxVpToJson(v))));
         });
 
         // ReachEventBase is deliberately absent from this list: no DbSet and no configuration, so each of the
@@ -87,4 +98,10 @@ public class AnimalDbContext : AppDbContext
 
         base.OnModelCreating(modelBuilder); // applies soft-delete filters last
     }
+
+    private static string RhMaxVpToJson(IReadOnlyList<IReadOnlyList<double>?>? value) =>
+        JsonSerializer.Serialize(value, JsonDefaults.CamelCase);
+
+    private static IReadOnlyList<IReadOnlyList<double>?>? RhMaxVpFromJson(string json) =>
+        JsonSerializer.Deserialize<List<List<double>?>>(json, JsonDefaults.CamelCase);
 }

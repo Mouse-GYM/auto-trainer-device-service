@@ -987,11 +987,8 @@ public partial class AutotrainerDevice
 
     private void OnIntertrialResultChanged(ApiIntertrialResponsePayload ctx, IntertrialResponse data)
     {
-        // RhMaxVpList rides through as the JSON string the database stores, so the hub and a later REST read of
-        // the same trial hand back the same opaque value.
         IntertrialResult = new IntertrialResultDto(ctx.SessionId, ctx.TrialId, ctx.BatchId, data.FoodConsumed,
-            data.SuccessfulReaches, data.TotalReaches,
-            data.RhMaxVpList is null ? null : JsonSerializer.Serialize(data.RhMaxVpList, s_JsonOptions),
+            data.SuccessfulReaches, data.TotalReaches, data.RhMaxVpList,
             data.ReachEvents, data.HandEvents, data.OtherEvents);
 
         _hubContext.Clients.All.IntertrialResultChanged(IntertrialResult);

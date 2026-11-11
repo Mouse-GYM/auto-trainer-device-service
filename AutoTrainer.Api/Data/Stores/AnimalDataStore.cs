@@ -126,6 +126,11 @@ public interface IAnimalDataStore
     Task<int> CountOtherReachEventsAsync(string identifier, DateTime since, int[] methods, int[] outcomes,
         CancellationToken ct = default);
 
+    Task<PagedResult<IntertrialResultRecordDto>> GetIntertrialResultsAsync(string identifier, DateTime since,
+        PageRequest page, CancellationToken ct = default);
+
+    Task<int> CountIntertrialResultsAsync(string identifier, DateTime since, CancellationToken ct = default);
+
     // since is optional: null means no time window (return every session for the animal).
     Task<PagedResult<SessionSummaryDto>> GetSessionsAsync(string identifier, DateTime? since,
         bool? isAnalysisDeferred, PageRequest page, CancellationToken ct = default);
@@ -447,9 +452,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         var result = new Entities.IntertrialResult
         {
             Trial = trial,   // navigation, so this works for a trial that is not saved yet
-            RhMaxVpList = responseData.RhMaxVpList is null
-                ? null
-                : JsonSerializer.Serialize(responseData.RhMaxVpList, JsonDefaults.CamelCase),
+            RhMaxVpList = responseData.RhMaxVpList,
             FoodConsumed = responseData.FoodConsumed,
             SuccessfulReaches = responseData.SuccessfulReaches,
             TotalReaches = responseData.TotalReaches
@@ -672,6 +675,41 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
     private static Expression<Func<T, ReachEventDto>> ProjectChildReach<T>() where T : Entities.ReachEventBase =>
         r => new ReachEventDto(r.Id, r.CreatedAt, r.IntertrialResult!.TrialId, r.Method, r.Outcome,
             r.FirstFrame, r.LastFrame, r.MaxFrame, r.DelaySincePresented);
+
+    public async Task<PagedResult<IntertrialResultRecordDto>> GetIntertrialResultsAsync(string identifier,
+        DateTime since, PageRequest page, CancellationToken ct = default)
+    {
+        if (!CanRead(identifier))
+            return PagedResult<IntertrialResultRecordDto>.Empty(page.Page, page.PageSize);
+
+        await using var db = factory.Create(identifier);
+
+        var q = db.IntertrialResults.AsNoTracking().Where(r => r.CreatedAt >= since);
+
+        var total = await q.CountAsync(ct);
+
+        var items = await q.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
+            .Skip(page.Skip).Take(page.PageSize)
+            .Select(ProjectIntertrialResult).ToListAsync(ct);
+
+        return new PagedResult<IntertrialResultRecordDto>(items, page.Page, page.PageSize, total);
+    }
+
+    public async Task<int> CountIntertrialResultsAsync(string identifier, DateTime since,
+        CancellationToken ct = default)
+    {
+        if (!CanRead(identifier))
+            return 0;
+
+        await using var db = factory.Create(identifier);
+        return await db.IntertrialResults.AsNoTracking().Where(r => r.CreatedAt >= since).CountAsync(ct);
+    }
+
+    private static readonly Expression<Func<Entities.IntertrialResult, IntertrialResultRecordDto>>
+        ProjectIntertrialResult = r => new IntertrialResultRecordDto(r.Id, r.CreatedAt,
+            r.Trial!.Session!.Identifier, r.Trial.Identifier,
+            r.Trial.BatchAnalysis != null ? r.Trial.BatchAnalysis.Identifier : null,
+            r.FoodConsumed, r.SuccessfulReaches, r.TotalReaches, r.RhMaxVpList);
 
     public async Task<PagedResult<SessionSummaryDto>> GetSessionsAsync(string identifier, DateTime? since,
         bool? isAnalysisDeferred, PageRequest page, CancellationToken ct = default)

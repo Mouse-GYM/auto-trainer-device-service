@@ -120,6 +120,7 @@ app.UseCors();
 
 app.MapDeviceEndpoints();
 app.MapReachEndpoints();
+app.MapIntertrialResultEndpoints();
 app.MapSessionEndpoints();
 app.MapAnimalEndpoints();
 app.MapLiveFeedEndpoints();

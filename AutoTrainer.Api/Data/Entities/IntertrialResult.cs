@@ -15,9 +15,9 @@ public class IntertrialResult : SoftDeleteEntity
     [JsonIgnore]
     public Trial? Trial { get; set; }
 
-    // Right-hand max-reach vantage points as stored JSON -- an array whose elements are [x, y, z] or null.
-    // Opaque and deliberately not queryable, like Trial.IntertrialPelletShift; deserialize it to display it.
-    public string? RhMaxVpList { get; set; }
+    // Right-hand max-reach vantage points, each [x, y, z] or null. Stored as a JSON TEXT column through a value
+    // converter (see AnimalDbContext), so it is not queryable in SQL.
+    public IReadOnlyList<IReadOnlyList<double>?>? RhMaxVpList { get; set; }
 
     public int FoodConsumed { get; set; }
     public int SuccessfulReaches { get; set; }

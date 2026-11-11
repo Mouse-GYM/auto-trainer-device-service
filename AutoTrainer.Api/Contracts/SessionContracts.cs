@@ -21,7 +21,7 @@ public sealed record SessionDetailDto(string Identifier, DateTime? StartedAt, Da
 // sessions/{id}?expand=trials.rightHandReaches. Raw and non-right-hand rows are not reachable from a trial;
 // they come from /raw-reaches, /hand-reaches and /other-reaches.
 //
-// IntertrialPelletShift and RhMaxVpList are passed through as the raw JSON strings, matching how they are stored.
+// IntertrialPelletShift is passed through as the raw JSON string, matching how it is stored.
 public sealed record TrialDto(int Identifier, string? BatchId, string? Reason, string? Result,
     DateTime? StartedAt, DateTime? PelletPresentedAt, DateTime? PelletSeenAt, DateTime? AnimalSeenAt,
     DateTime? RightHandSeenAt, DateTime? CaptureEndedAt, DateTime? EndedAt,
@@ -33,7 +33,8 @@ public sealed record TrialDto(int Identifier, string? BatchId, string? Reason, s
     string? IntertrialDetectionSaveLocation, string? IntertrialDetectionSaveError,
     string? IntertrialPelletShift, int RightHandReachEventCount, int RawReachEventCount,
     int HandReachEventCount, int OtherReachEventCount,
-    int? FoodConsumed, int? SuccessfulReaches, int? TotalReaches, string? RhMaxVpList,
+    int? FoodConsumed, int? SuccessfulReaches, int? TotalReaches,
+    IReadOnlyList<IReadOnlyList<double>?>? RhMaxVpList,
     IReadOnlyList<ReachEventDto>? RightHandReaches);
 
 public sealed record BatchAnalysisDto(string Identifier, DateTime? StartedAt, DateTime? EndedAt,

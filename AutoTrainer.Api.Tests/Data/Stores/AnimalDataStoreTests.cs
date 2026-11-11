@@ -366,7 +366,7 @@ public class AnimalDataStoreTests : IDisposable
         Assert.Equal(7, result.FoodConsumed);
         Assert.Equal(1, result.SuccessfulReaches);
         Assert.Equal(1, result.TotalReaches);
-        Assert.Equal("[[1,2,3]]", result.RhMaxVpList);
+        AssertRhMaxVp(result.RhMaxVpList);
         Assert.Single(db.RawReachEvents.ToList());
         Assert.Single(db.HandReachEvents.ToList());
         Assert.Single(db.OtherReachEvents.ToList());
@@ -685,11 +685,20 @@ public class AnimalDataStoreTests : IDisposable
     };
 
     // The scalars default to the reach list's own size so a test that only cares about the rows does not have
-    // to state them; RhMaxVpList is a fixed sentinel, since nothing interprets it.
+    // to state them. RhMaxVpList is a fixed sentinel with a null entry, so a read back proves the JSON column
+    // round-trips both shapes of element.
+    private static void AssertRhMaxVp(IReadOnlyList<IReadOnlyList<double>?>? actual)
+    {
+        Assert.NotNull(actual);
+        Assert.Equal(2, actual.Count);
+        Assert.Equal([1d, 2d, 3d], actual[0]!);
+        Assert.Null(actual[1]);
+    }
+
     private static IntertrialResponse Response(List<ReachEvent> reaches, List<ReachEvent>? hand = null,
         List<ReachEvent>? other = null, int food = 0) => new()
         {
-            RhMaxVpList = [[1, 2, 3]],
+            RhMaxVpList = [[1, 2, 3], null],
             ReachEvents = reaches,
             HandEvents = hand ?? [],
             OtherEvents = other ?? [],
@@ -805,6 +814,61 @@ public class AnimalDataStoreTests : IDisposable
         Assert.Equal(1, await _store.CountOtherReachEventsAsync("m", Recent, [2], []));
         Assert.Equal(0, await _store.CountOtherReachEventsAsync("m", DateTime.UtcNow.AddDays(1), [], []));
         Assert.Equal(0, await _store.CountOtherReachEventsAsync("ghost", Recent, [], []));
+    }
+
+    [Fact]
+    public async Task GetIntertrialResults_NewestFirst_WithDeviceIdentifiersAndParsedList()
+    {
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches, food: 3));
+        await _store.ReplaceIntertrialResultAsync("m", SessionB, 2, null, Response([]));
+
+        var all = await _store.GetIntertrialResultsAsync("m", Recent, Page);
+        Assert.Equal(2, all.TotalCount);
+        Assert.Equal([2, 1], all.Items.Select(r => r.TrialId));
+
+        var older = all.Items[1];
+        Assert.Equal(SessionA, older.SessionId);
+        Assert.Equal(BatchA, older.BatchId);
+        Assert.Equal(3, older.FoodConsumed);
+        Assert.Equal(1, older.SuccessfulReaches);
+        Assert.Equal(2, older.TotalReaches);
+        AssertRhMaxVp(older.RhMaxVpList);
+
+        Assert.Equal(SessionB, all.Items[0].SessionId);
+        Assert.Null(all.Items[0].BatchId);
+
+        var paged = await _store.GetIntertrialResultsAsync("m", Recent, PageRequest.From(2, 1));
+        Assert.Equal(2, paged.TotalCount);
+        Assert.Equal(1, Assert.Single(paged.Items).TrialId);
+
+        Assert.Empty((await _store.GetIntertrialResultsAsync("m", DateTime.UtcNow.AddDays(1), Page)).Items);
+        Assert.Empty((await _store.GetIntertrialResultsAsync("ghost", Recent, Page)).Items);   // no database
+    }
+
+    // The endpoint's premise: one `within` selects a result together with its reach rows, because a single
+    // SaveChanges stamps them all with the same CreatedAt.
+    [Fact]
+    public async Task GetIntertrialResults_ObservedAtMatchesItsReachRows()
+    {
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches, hand: TwoReaches));
+
+        var result = Assert.Single((await _store.GetIntertrialResultsAsync("m", Recent, Page)).Items);
+        var raw = await _store.GetRawReachEventsAsync("m", Recent, [], [], Page);
+        var hand = await _store.GetHandReachEventsAsync("m", Recent, [], [], Page);
+
+        Assert.All(raw.Items, r => Assert.Equal(result.ObservedAt, r.ObservedAt));
+        Assert.All(hand.Items, r => Assert.Equal(result.ObservedAt, r.ObservedAt));
+    }
+
+    [Fact]
+    public async Task CountIntertrialResults_MatchesWindow()
+    {
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 2, BatchA, Response([]));
+
+        Assert.Equal(2, await _store.CountIntertrialResultsAsync("m", Recent));
+        Assert.Equal(0, await _store.CountIntertrialResultsAsync("m", DateTime.UtcNow.AddDays(1)));
+        Assert.Equal(0, await _store.CountIntertrialResultsAsync("ghost", Recent));
     }
 
     [Fact]
@@ -1025,7 +1089,7 @@ public class AnimalDataStoreTests : IDisposable
         Assert.Equal(9, trial!.FoodConsumed);
         Assert.Equal(1, trial.SuccessfulReaches);
         Assert.Equal(1, trial.TotalReaches);
-        Assert.Equal("[[1,2,3]]", trial.RhMaxVpList);
+        AssertRhMaxVp(trial.RhMaxVpList);
         Assert.Equal(1, trial.RawReachEventCount);
         Assert.Equal(1, trial.HandReachEventCount);
         Assert.Equal(2, trial.OtherReachEventCount);

@@ -290,7 +290,7 @@ public class AutotrainerDeviceAnimalEventTests
         Assert.Equal(4, captured.FoodConsumed);
         Assert.Equal(5, captured.SuccessfulReaches);
         Assert.Equal(6, captured.TotalReaches);
-        Assert.Equal("[[1,2,3]]", captured.RhMaxVpList);
+        Assert.Equal([1d, 2d, 3d], Assert.Single(captured.RhMaxVpList!)!);
         Assert.Single(captured.RawReachEvents);   // the payload's reach_events, under the name the service uses
         Assert.Equal(2, captured.HandReachEvents.Count);
         Assert.Equal(3, captured.OtherReachEvents.Count);
