@@ -1,7 +1,8 @@
 namespace AutoTrainer.Api.Endpoints;
 
 // Dev-only per-endpoint request logging. Attaching this to a route group (or a single endpoint) logs one line
-// per matched request — method, path, and query string — under the "AutoTrainer.Api.Requests" category.
+// per matched request — method, path, and query string (minus any access token) — under the
+// "AutoTrainer.Api.Requests" category.
 //
 // It is gated on the Development environment AT REGISTRATION TIME: outside Development the endpoint filter is
 // never added to the pipeline, so there is no runtime cost or behavior change in production. Because it runs
@@ -22,7 +23,8 @@ internal static class RequestLogging
             ctx.HttpContext.RequestServices
                 .GetRequiredService<ILoggerFactory>()
                 .CreateLogger("AutoTrainer.Api.Requests")
-                .LogInformation("Request {Method} {Path}{Query}", request.Method, request.Path, request.QueryString);
+                .LogInformation("Request {Method} {Path}{Query}",
+                    request.Method, request.Path, LoggableQuery.From(request));
 
             return await next(ctx);
         });

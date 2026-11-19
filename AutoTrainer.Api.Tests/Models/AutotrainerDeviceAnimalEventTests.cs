@@ -165,7 +165,9 @@ public class AutotrainerDeviceAnimalEventTests
         animalStore.Setup(s => s.ApplySessionEndedAsync("mouse-1", SessionA, It.IsAny<DateTime>(),
                 5, 4, 1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(summary);
-        animalStore.Setup(s => s.CountSessionsAsync("mouse-1", It.IsAny<DateTime?>(), null, It.IsAny<CancellationToken>()))
+        animalStore.Setup(s => s.CountSessionsAsync("mouse-1",
+                It.Is<SessionFilter>(f => f.Since != null && f.IsAnalysisDeferred == null),
+                It.IsAny<CancellationToken>()))
             .ReturnsAsync(7);
 
         device.OnApiEvent(Event(ApiEventKind.SessionEnded, new ApiSessionEndedPayload

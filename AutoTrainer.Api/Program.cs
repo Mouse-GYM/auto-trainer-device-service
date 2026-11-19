@@ -1,3 +1,5 @@
+using AutoTrainer.Api.Auth;
+using AutoTrainer.Api.Aws;
 using AutoTrainer.Api.CommandQueue;
 using AutoTrainer.Api.Data;
 using AutoTrainer.Api.Endpoints;
@@ -34,6 +36,7 @@ builder.Services.AddDbContextFactory<DeviceDbContext>((sp, options) =>
 builder.Services.AddSingleton<IAnimalDbContextFactory, AnimalDbContextFactory>();
 builder.Services.AddSingleton<IDeviceDataStore, DeviceDataStore>();
 builder.Services.AddSingleton<IAnimalDataStore, AnimalDataStore>();
+builder.Services.AddSingleton<IAwsClientFactory, AwsClientFactory>();
 
 builder.Services.AddHostedService<MessageSubscriptionWorker>();
 builder.Services.AddHostedService<CommandQueueWorker>();
@@ -57,6 +60,8 @@ builder.Services.AddCors(options =>
 });
 
 
+builder.Services.AddCognitoAuthentication();
+
 builder.Logging.AddSimpleConsole(options =>
 {
     options.SingleLine = true;
@@ -67,6 +72,7 @@ builder.Services.Configure<MessageQueueOptions>(builder.Configuration.GetSection
 builder.Services.Configure<CommandQueueOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(CommandQueueOptions.CommandQueue));
 builder.Services.Configure<DataOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(DataOptions.Data));
 builder.Services.Configure<WebRtcOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(WebRtcOptions.WebRtc));
+builder.Services.Configure<AwsOptions>(builder.Configuration.GetSection(AutoTrainerOptions.AutoTrainer).GetSection(AwsOptions.Aws));
 
 var app = builder.Build();
 
@@ -106,6 +112,14 @@ catch (Exception ex)
 // hosted service, so the first SystemConfigurationChanged already carries them.
 await app.Services.GetRequiredService<AutotrainerDevice>().InitializeAsync();
 
+var aws = app.Services.GetRequiredService<IOptions<AwsOptions>>().Value;
+
+if (!aws.IsCognitoConfigured)
+    startupLogger.CognitoNotConfigured();
+// Pool ids are "<region>_<id>". A mismatch derives the wrong issuer, so every token would fail validation.
+else if (!aws.Cognito.UserPoolId.StartsWith(aws.Region + "_", StringComparison.Ordinal))
+    startupLogger.CognitoPoolRegionMismatch(aws.Cognito.UserPoolId, aws.Region);
+
 app.Use(async (context, next) =>
 {
     if (context.Request.Headers.ContainsKey("Access-Control-Request-Private-Network"))
@@ -117,6 +131,8 @@ app.Use(async (context, next) =>
 });
 
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapDeviceEndpoints();
 app.MapReachEndpoints();
@@ -125,7 +141,7 @@ app.MapSessionEndpoints();
 app.MapAnimalEndpoints();
 app.MapLiveFeedEndpoints();
 
-app.MapHub<MessageHub>("/messages");
+app.MapHub<MessageHub>(MessageHub.Route, options => options.CloseOnAuthenticationExpiration = true);
 
 app.MapGet("/health", () => Results.Ok());
 
@@ -146,4 +162,10 @@ internal static partial class ProgramLog
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to create/migrate the device database")]
     public static partial void DeviceDatabaseMigrationFailed(this ILogger logger, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cognito is not configured (AWS region, user pool id and app client id are all required); every request that needs a sign-in will be rejected")]
+    public static partial void CognitoNotConfigured(this ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cognito user pool {poolId} is not in the configured AWS region {region}; every sign-in token will be rejected")]
+    public static partial void CognitoPoolRegionMismatch(this ILogger logger, string poolId, string region);
 }

@@ -12,6 +12,10 @@ public class DeviceDataStoreNotesTests
     private static readonly SortRequest NoSort = SortRequest.From(null);
     private static readonly PageRequest FirstPage = PageRequest.From(null, null);
 
+    private static readonly NoteActor Alice = new("sub-alice", MayManageAnyNote: false);
+    private static readonly NoteActor Bob = new("sub-bob", MayManageAnyNote: false);
+    private static readonly NoteActor Admin = new("sub-admin", MayManageAnyNote: true);
+
     private static (TestDeviceDbContextFactory factory, DeviceDataStore store) NewStore() =>
         TestDeviceStore.CreateMigrated();
 
@@ -44,11 +48,12 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            var note = await store.AddSystemNoteAsync("bench 3, left rack");
+            var note = await store.AddSystemNoteAsync("bench 3, left rack", Alice.Id);
 
             Assert.NotEqual(0, note.Id);
             Assert.Equal("bench 3, left rack", note.Body);
-            Assert.Null(note.AuthorId);
+            Assert.Equal(Alice.Id, note.AuthorId);
+            Assert.Null(note.AdminActionId);
             Assert.Equal(note.WrittenAt, note.EditedAt);
             Assert.NotEqual(default, note.WrittenAt);
         }
@@ -61,8 +66,8 @@ public class DeviceDataStoreNotesTests
         using (factory)
         {
             var now = DateTime.UtcNow;
-            var first = await store.AddSystemNoteAsync("first");
-            var second = await store.AddSystemNoteAsync("second");
+            var first = await store.AddSystemNoteAsync("first", Alice.Id);
+            var second = await store.AddSystemNoteAsync("second", Alice.Id);
             await BackdateAsync(factory, first.Id, now.AddMinutes(-2));
             await BackdateAsync(factory, second.Id, now.AddMinutes(-1));
 
@@ -96,7 +101,7 @@ public class DeviceDataStoreNotesTests
             var now = DateTime.UtcNow;
             for (var i = 0; i < 3; i++)
             {
-                var note = await store.AddSystemNoteAsync($"note {i}");
+                var note = await store.AddSystemNoteAsync($"note {i}", Alice.Id);
                 await BackdateAsync(factory, note.Id, now.AddMinutes(-3 + i));
             }
 
@@ -116,9 +121,9 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            var note = await store.AddSystemNoteAsync("before");
+            var note = await store.AddSystemNoteAsync("before", Alice.Id);
 
-            var result = await store.EditSystemNoteAsync(note.Id, "after");
+            var result = await store.EditSystemNoteAsync(note.Id, "after", Alice);
 
             Assert.Equal(NoteWriteOutcome.Ok, result.Outcome);
             Assert.Equal("after", result.Note!.Body);
@@ -133,9 +138,9 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            var note = await store.AddSystemNoteAsync("same");
+            var note = await store.AddSystemNoteAsync("same", Alice.Id);
 
-            var result = await store.EditSystemNoteAsync(note.Id, "same");
+            var result = await store.EditSystemNoteAsync(note.Id, "same", Alice);
 
             Assert.Equal(NoteWriteOutcome.Ok, result.Outcome);
             Assert.Equal(note.EditedAt, result.Note!.EditedAt);
@@ -148,7 +153,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            var result = await store.EditSystemNoteAsync(404, "x");
+            var result = await store.EditSystemNoteAsync(404, "x", Alice);
 
             Assert.Equal(NoteWriteOutcome.NoSuchNote, result.Outcome);
             Assert.Null(result.Note);
@@ -161,9 +166,9 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            var note = await store.AddSystemNoteAsync("gone");
+            var note = await store.AddSystemNoteAsync("gone", Alice.Id);
 
-            var result = await store.DeleteSystemNoteAsync(note.Id);
+            var result = await store.DeleteSystemNoteAsync(note.Id, Alice);
 
             Assert.Equal(NoteWriteOutcome.Ok, result.Outcome);
             Assert.Null(result.Note);   // nothing to return: the row is filtered out from here on
@@ -183,11 +188,11 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            var note = await store.AddSystemNoteAsync("gone");
+            var note = await store.AddSystemNoteAsync("gone", Alice.Id);
 
-            await store.DeleteSystemNoteAsync(note.Id);
+            await store.DeleteSystemNoteAsync(note.Id, Alice);
 
-            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.DeleteSystemNoteAsync(note.Id)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.DeleteSystemNoteAsync(note.Id, Alice)).Outcome);
         }
     }
 
@@ -200,14 +205,14 @@ public class DeviceDataStoreNotesTests
             Assert.Null(await store.GetLatestSystemNoteAsync());
 
             var now = DateTime.UtcNow;
-            var older = await store.AddSystemNoteAsync("older");
-            var newer = await store.AddSystemNoteAsync("newer");
+            var older = await store.AddSystemNoteAsync("older", Alice.Id);
+            var newer = await store.AddSystemNoteAsync("newer", Alice.Id);
             await BackdateAsync(factory, older.Id, now.AddMinutes(-2));
             await BackdateAsync(factory, newer.Id, now.AddMinutes(-1));
 
             Assert.Equal("newer", (await store.GetLatestSystemNoteAsync())!.Body);
 
-            await store.DeleteSystemNoteAsync(newer.Id);
+            await store.DeleteSystemNoteAsync(newer.Id, Alice);
 
             Assert.Equal("older", (await store.GetLatestSystemNoteAsync())!.Body);
         }
@@ -222,9 +227,12 @@ public class DeviceDataStoreNotesTests
         using (factory)
         {
             Assert.Null(await store.GetBehaviorNotesAsync("nobody", NoSort, FirstPage));
-            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.AddBehaviorNoteAsync("nobody", "x")).Outcome);
-            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.EditBehaviorNoteAsync("nobody", 1, "x")).Outcome);
-            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.DeleteBehaviorNoteAsync("nobody", 1)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.AddBehaviorNoteAsync("nobody", "x",
+                Alice.Id)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.EditBehaviorNoteAsync("nobody", 1, "x",
+                Alice)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.DeleteBehaviorNoteAsync("nobody", 1,
+                Alice)).Outcome);
 
             // Nothing was minted by any of those calls.
             Assert.Empty(await store.GetAnimalsAsync());
@@ -257,8 +265,8 @@ public class DeviceDataStoreNotesTests
             await store.SetAnimalNameAsync("id-a", "Alpha");
 
             var now = DateTime.UtcNow;
-            var first = await store.AddBehaviorNoteAsync("id-a", "first");
-            var second = await store.AddBehaviorNoteAsync("id-a", "second");
+            var first = await store.AddBehaviorNoteAsync("id-a", "first", Alice.Id);
+            var second = await store.AddBehaviorNoteAsync("id-a", "second", Alice.Id);
             await BackdateAsync(factory, first.Note!.Id, now.AddMinutes(-2), behavior: true);
             await BackdateAsync(factory, second.Note!.Id, now.AddMinutes(-1), behavior: true);
 
@@ -280,10 +288,12 @@ public class DeviceDataStoreNotesTests
             await store.SetAnimalNameAsync("id-a", "Alpha");
             await store.SetAnimalNameAsync("id-b", "Beta");
 
-            var note = (await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00")).Note!;
+            var note = (await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00", Alice.Id)).Note!;
 
-            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.EditBehaviorNoteAsync("id-b", note.Id, "x")).Outcome);
-            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.DeleteBehaviorNoteAsync("id-b", note.Id)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.EditBehaviorNoteAsync("id-b", note.Id, "x",
+                Alice)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.DeleteBehaviorNoteAsync("id-b", note.Id,
+                Alice)).Outcome);
 
             // Untouched by either attempt.
             var page = await store.GetBehaviorNotesAsync("id-a", NoSort, FirstPage);
@@ -298,13 +308,13 @@ public class DeviceDataStoreNotesTests
         using (factory)
         {
             await store.SetAnimalNameAsync("id-a", "Alpha");
-            var note = (await store.AddBehaviorNoteAsync("id-a", "before")).Note!;
+            var note = (await store.AddBehaviorNoteAsync("id-a", "before", Alice.Id)).Note!;
 
-            var edited = await store.EditBehaviorNoteAsync("id-a", note.Id, "after");
+            var edited = await store.EditBehaviorNoteAsync("id-a", note.Id, "after", Alice);
             Assert.Equal("after", edited.Note!.Body);
             Assert.True(edited.Note.EditedAt >= note.EditedAt);
 
-            var again = await store.EditBehaviorNoteAsync("id-a", note.Id, "after");
+            var again = await store.EditBehaviorNoteAsync("id-a", note.Id, "after", Alice);
             Assert.Equal(edited.Note.EditedAt, again.Note!.EditedAt);
         }
     }
@@ -316,13 +326,14 @@ public class DeviceDataStoreNotesTests
         using (factory)
         {
             await store.SetAnimalNameAsync("id-a", "Alpha");
-            var note = (await store.AddBehaviorNoteAsync("id-a", "gone")).Note!;
+            var note = (await store.AddBehaviorNoteAsync("id-a", "gone", Alice.Id)).Note!;
 
-            Assert.Equal(NoteWriteOutcome.Ok, (await store.DeleteBehaviorNoteAsync("id-a", note.Id)).Outcome);
+            Assert.Equal(NoteWriteOutcome.Ok, (await store.DeleteBehaviorNoteAsync("id-a", note.Id, Alice)).Outcome);
 
             Assert.Empty((await store.GetBehaviorNotesAsync("id-a", NoSort, FirstPage))!.Items);
             Assert.Null((await store.GetAnimalNotesAsync("id-a")).BehaviorNote);
-            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.DeleteBehaviorNoteAsync("id-a", note.Id)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchNote, (await store.DeleteBehaviorNoteAsync("id-a", note.Id,
+                Alice)).Outcome);
 
             using var db = factory.CreateDbContext();
             var row = Assert.Single(db.BehaviorNotes.IgnoreQueryFilters().ToList());
@@ -339,14 +350,14 @@ public class DeviceDataStoreNotesTests
             await store.SetAnimalNameAsync("id-a", "Alpha");
 
             var now = DateTime.UtcNow;
-            var older = (await store.AddBehaviorNoteAsync("id-a", "older")).Note!;
-            var newer = (await store.AddBehaviorNoteAsync("id-a", "newer")).Note!;
+            var older = (await store.AddBehaviorNoteAsync("id-a", "older", Alice.Id)).Note!;
+            var newer = (await store.AddBehaviorNoteAsync("id-a", "newer", Alice.Id)).Note!;
             await BackdateAsync(factory, older.Id, now.AddMinutes(-2), behavior: true);
             await BackdateAsync(factory, newer.Id, now.AddMinutes(-1), behavior: true);
 
             Assert.Equal("newer", (await store.GetAnimalNotesAsync("id-a")).BehaviorNote!.Body);
 
-            await store.DeleteBehaviorNoteAsync("id-a", newer.Id);
+            await store.DeleteBehaviorNoteAsync("id-a", newer.Id, Alice);
 
             Assert.Equal("older", (await store.GetAnimalNotesAsync("id-a")).BehaviorNote!.Body);
         }
@@ -360,7 +371,7 @@ public class DeviceDataStoreNotesTests
         using (factory)
         {
             await store.SetAnimalNameAsync("id-a", "Alpha");
-            await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00");
+            await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00", Alice.Id);
 
             using (var db = factory.CreateDbContext())
             {
@@ -369,7 +380,8 @@ public class DeviceDataStoreNotesTests
             }
 
             Assert.Null(await store.GetBehaviorNotesAsync("id-a", NoSort, FirstPage));
-            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.AddBehaviorNoteAsync("id-a", "x")).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchAnimal, (await store.AddBehaviorNoteAsync("id-a", "x",
+                Alice.Id)).Outcome);
 
             using var check = factory.CreateDbContext();
             Assert.Single(check.BehaviorNotes.ToList());
@@ -390,7 +402,7 @@ public class DeviceDataStoreNotesTests
                 await db.SaveChangesAsync();
             }
 
-            await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00");
+            await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00", Alice.Id);
 
             var notes = await store.GetAnimalNotesAsync("id-a");
 
@@ -423,8 +435,8 @@ public class DeviceDataStoreNotesTests
             await store.SetAnimalNameAsync("id-b", "Beta");
 
             var now = DateTime.UtcNow;
-            var older = (await store.AddBehaviorNoteAsync("id-a", "older")).Note!;
-            var newer = (await store.AddBehaviorNoteAsync("id-a", "newer")).Note!;
+            var older = (await store.AddBehaviorNoteAsync("id-a", "older", Alice.Id)).Note!;
+            var newer = (await store.AddBehaviorNoteAsync("id-a", "newer", Alice.Id)).Note!;
             await BackdateAsync(factory, older.Id, now.AddMinutes(-2), behavior: true);
             await BackdateAsync(factory, newer.Id, now.AddMinutes(-1), behavior: true);
 
@@ -435,6 +447,251 @@ public class DeviceDataStoreNotesTests
 
             // An animal with no notes carries a null note, not an empty one.
             Assert.Null(animals[1].BehaviorNote);
+        }
+    }
+
+    // ---- Ownership and AdminActionId ----
+
+    private static async Task<string?> StoredAdminActionIdAsync(TestDeviceDbContextFactory factory, int noteId,
+        bool behavior = false)
+    {
+        using var db = factory.CreateDbContext();
+
+        return behavior
+            ? db.BehaviorNotes.IgnoreQueryFilters().Single(n => n.Id == noteId).AdminActionId
+            : db.SystemNotes.IgnoreQueryFilters().Single(n => n.Id == noteId).AdminActionId;
+    }
+
+    [Fact]
+    public async Task EditSystemNote_ByAnotherCallerWithoutManageAny_IsNotAuthor_AndWritesNothing()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("alice's", Alice.Id);
+
+            var result = await store.EditSystemNoteAsync(note.Id, "bob's now", Bob);
+
+            Assert.Equal(NoteWriteOutcome.NotAuthor, result.Outcome);
+            Assert.Null(result.Note);
+            var stored = await store.GetLatestSystemNoteAsync();
+            Assert.Equal("alice's", stored!.Body);
+            Assert.Equal(note.EditedAt, stored.EditedAt);
+        }
+    }
+
+    [Fact]
+    public async Task EditSystemNote_ByAdminOnAnothersNote_SetsAdminActionId()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("alice's", Alice.Id);
+
+            var result = await store.EditSystemNoteAsync(note.Id, "corrected", Admin);
+
+            Assert.Equal(NoteWriteOutcome.Ok, result.Outcome);
+            Assert.Equal(Admin.Id, result.Note!.AdminActionId);
+            Assert.Equal(Alice.Id, result.Note.AuthorId);
+        }
+    }
+
+    [Fact]
+    public async Task EditSystemNote_ByAdminOnOwnNote_LeavesAdminActionIdNull()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("admin's", Admin.Id);
+
+            var result = await store.EditSystemNoteAsync(note.Id, "admin's, edited", Admin);
+
+            Assert.Null(result.Note!.AdminActionId);
+        }
+    }
+
+    [Fact]
+    public async Task EditSystemNote_ByAuthorAfterAdminEdit_ClearsAdminActionId()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("alice's", Alice.Id);
+            await store.EditSystemNoteAsync(note.Id, "corrected", Admin);
+
+            var result = await store.EditSystemNoteAsync(note.Id, "alice's again", Alice);
+
+            Assert.Null(result.Note!.AdminActionId);
+            Assert.Null(await StoredAdminActionIdAsync(factory, note.Id));
+        }
+    }
+
+    [Fact]
+    public async Task EditSystemNote_SameBody_NeitherSetsNorClearsAdminActionId()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var untouched = await store.AddSystemNoteAsync("same", Alice.Id);
+            await store.EditSystemNoteAsync(untouched.Id, "same", Admin);
+            Assert.Null(await StoredAdminActionIdAsync(factory, untouched.Id));
+
+            var corrected = await store.AddSystemNoteAsync("before", Alice.Id);
+            await store.EditSystemNoteAsync(corrected.Id, "after", Admin);
+            await store.EditSystemNoteAsync(corrected.Id, "after", Alice);
+            Assert.Equal(Admin.Id, await StoredAdminActionIdAsync(factory, corrected.Id));
+        }
+    }
+
+    [Fact]
+    public async Task DeleteSystemNote_ByAdminOnAnothersNote_RecordsAdminActionIdOnTheDeletedRow()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("alice's", Alice.Id);
+
+            Assert.Equal(NoteWriteOutcome.Ok, (await store.DeleteSystemNoteAsync(note.Id, Admin)).Outcome);
+
+            Assert.Null(await store.GetLatestSystemNoteAsync());
+            Assert.Equal(Admin.Id, await StoredAdminActionIdAsync(factory, note.Id));
+        }
+    }
+
+    [Fact]
+    public async Task DeleteSystemNote_ByAuthorAfterAdminEdit_ClearsAdminActionId()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("alice's", Alice.Id);
+            await store.EditSystemNoteAsync(note.Id, "corrected", Admin);
+
+            await store.DeleteSystemNoteAsync(note.Id, Alice);
+
+            Assert.Null(await StoredAdminActionIdAsync(factory, note.Id));
+        }
+    }
+
+    [Fact]
+    public async Task DeleteSystemNote_ByAnotherCallerWithoutManageAny_IsNotAuthor_AndKeepsTheNote()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            var note = await store.AddSystemNoteAsync("alice's", Alice.Id);
+
+            Assert.Equal(NoteWriteOutcome.NotAuthor, (await store.DeleteSystemNoteAsync(note.Id, Bob)).Outcome);
+            Assert.Equal(note.Id, (await store.GetLatestSystemNoteAsync())!.Id);
+        }
+    }
+
+    // Notes written before sign-in existed have no author, so no caller is their author.
+    [Fact]
+    public async Task LegacyNoteWithoutAuthor_OnlyManageAnyMayEditOrDelete()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            int noteId;
+            using (var db = factory.CreateDbContext())
+            {
+                var row = new AutoTrainer.Api.Data.Entities.SystemNote { Body = "legacy" };
+                db.SystemNotes.Add(row);
+                await db.SaveChangesAsync();
+                noteId = row.Id;
+            }
+
+            Assert.Equal(NoteWriteOutcome.NotAuthor, (await store.EditSystemNoteAsync(noteId, "x", Alice)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NotAuthor, (await store.DeleteSystemNoteAsync(noteId, Alice)).Outcome);
+
+            var edited = await store.EditSystemNoteAsync(noteId, "tidied", Admin);
+            Assert.Equal(Admin.Id, edited.Note!.AdminActionId);
+            Assert.Equal(NoteWriteOutcome.Ok, (await store.DeleteSystemNoteAsync(noteId, Admin)).Outcome);
+        }
+    }
+
+    [Fact]
+    public async Task EditBehaviorNote_ByAnotherCallerWithoutManageAny_IsNotAuthor()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            await store.RegisterAnimalAsync("id-a");
+            var note = (await store.AddBehaviorNoteAsync("id-a", "alice's", Alice.Id)).Note!;
+
+            var result = await store.EditBehaviorNoteAsync("id-a", note.Id, "bob's", Bob);
+
+            Assert.Equal(NoteWriteOutcome.NotAuthor, result.Outcome);
+            Assert.Equal("alice's", (await store.GetAnimalNotesAsync("id-a")).BehaviorNote!.Body);
+        }
+    }
+
+    [Fact]
+    public async Task EditBehaviorNote_ByAdminOnAnothersNote_SetsAdminActionId()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            await store.RegisterAnimalAsync("id-a");
+            var note = (await store.AddBehaviorNoteAsync("id-a", "alice's", Alice.Id)).Note!;
+
+            var result = await store.EditBehaviorNoteAsync("id-a", note.Id, "corrected", Admin);
+
+            Assert.Equal(Admin.Id, result.Note!.AdminActionId);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteBehaviorNote_ByAdminOnAnothersNote_RecordsAdminActionId()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            await store.RegisterAnimalAsync("id-a");
+            var note = (await store.AddBehaviorNoteAsync("id-a", "alice's", Alice.Id)).Note!;
+
+            Assert.Equal(NoteWriteOutcome.Ok, (await store.DeleteBehaviorNoteAsync("id-a", note.Id, Admin)).Outcome);
+
+            Assert.Equal(Admin.Id, await StoredAdminActionIdAsync(factory, note.Id, behavior: true));
+        }
+    }
+
+    [Fact]
+    public async Task BehaviorNote_OfAnotherAnimal_IsNoSuchNote_EvenForAdmin()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            await store.RegisterAnimalAsync("id-a");
+            await store.RegisterAnimalAsync("id-b");
+            var note = (await store.AddBehaviorNoteAsync("id-a", "alice's", Alice.Id)).Note!;
+
+            Assert.Equal(NoteWriteOutcome.NoSuchNote,
+                (await store.EditBehaviorNoteAsync("id-b", note.Id, "x", Admin)).Outcome);
+            Assert.Equal(NoteWriteOutcome.NoSuchNote,
+                (await store.DeleteBehaviorNoteAsync("id-b", note.Id, Admin)).Outcome);
+        }
+    }
+
+    [Fact]
+    public async Task AdminActionId_IsCarriedByEveryRead()
+    {
+        var (factory, store) = NewStore();
+        using (factory)
+        {
+            await store.SetAnimalNameAsync("id-a", "Alpha");
+            var system = await store.AddSystemNoteAsync("alice's", Alice.Id);
+            var behavior = (await store.AddBehaviorNoteAsync("id-a", "alice's", Alice.Id)).Note!;
+            await store.EditSystemNoteAsync(system.Id, "corrected", Admin);
+            await store.EditBehaviorNoteAsync("id-a", behavior.Id, "corrected", Admin);
+
+            Assert.Equal(Admin.Id, (await store.GetSystemNotesAsync(NoSort, FirstPage)).Items.Single().AdminActionId);
+            Assert.Equal(Admin.Id, (await store.GetLatestSystemNoteAsync())!.AdminActionId);
+            Assert.Equal(Admin.Id,
+                (await store.GetBehaviorNotesAsync("id-a", NoSort, FirstPage))!.Items.Single().AdminActionId);
+            Assert.Equal(Admin.Id, (await store.GetAnimalNotesAsync("id-a")).BehaviorNote!.AdminActionId);
+            Assert.Equal(Admin.Id, (await store.GetAnimalsAsync()).Single().BehaviorNote!.AdminActionId);
         }
     }
 }

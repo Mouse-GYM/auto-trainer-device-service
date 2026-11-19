@@ -1,4 +1,5 @@
-﻿using AutoTrainer.Api.CommandQueue;
+﻿using AutoTrainer.Api.Auth;
+using AutoTrainer.Api.CommandQueue;
 using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Models;
 using AutoTrainer.Api.ApiTypes;
@@ -85,10 +86,21 @@ public interface IMessageHub
 
 // OnDisconnectedAsync cannot take method-injected services, so the session manager comes in through the
 // constructor.
-public class MessageHub(IWebRtcSessionManager liveFeedSessions) : Hub<IMessageHub>
+public partial class MessageHub(IWebRtcSessionManager liveFeedSessions, ILogger<MessageHub> logger) : Hub<IMessageHub>
 {
+    public const string Route = "/messages";
+
+    private readonly ILogger<MessageHub> _logger = logger;
+
     public async Task RequestCommand(HubCommandRequest request, ICommandTaskQueue queue)
     {
+        if (CommandPermissions.Required(request.Command) is { } permission && !Context.User.HasPermission(permission))
+        {
+            var authenticated = Context.User?.Identity?.IsAuthenticated == true;
+            LogCommandRejected(request.Command, Context.User.CallerId() ?? "anonymous", permission);
+            throw new HubException(authenticated ? HubErrors.Forbidden : HubErrors.Unauthenticated);
+        }
+
         // Data is forwarded, not dropped: the producer answers FAILED ("requires data") for any command whose
         // payload is absent, so a null here makes every setting and mode command unusable through this ingress.
         await queue.EnqueueAsync(
@@ -121,4 +133,7 @@ public class MessageHub(IWebRtcSessionManager liveFeedSessions) : Hub<IMessageHu
         liveFeedSessions.CloseSessionsFor(Context.ConnectionId);
         return base.OnDisconnectedAsync(exception);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Rejected command {command} from {caller}: needs {permission}")]
+    private partial void LogCommandRejected(ApiCommandKind command, string caller, Permission permission);
 }

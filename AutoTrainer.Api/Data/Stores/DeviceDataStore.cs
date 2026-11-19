@@ -13,7 +13,7 @@ public sealed record AnimalNotes(string TrainerNotes, NoteDto? BehaviorNote)
     public static readonly AnimalNotes Empty = new("", null);
 }
 
-public enum NoteWriteOutcome { Ok, NoSuchAnimal, NoSuchNote }
+public enum NoteWriteOutcome { Ok, NoSuchAnimal, NoSuchNote, NotAuthor }
 
 // Note is set only when Outcome is Ok, and is null for a delete.
 public readonly record struct NoteWriteResult(NoteWriteOutcome Outcome, NoteDto? Note);
@@ -42,9 +42,10 @@ public interface IDeviceDataStore
     // The newest surviving system note, or null when the log is empty. What the live model carries.
     Task<NoteDto?> GetLatestSystemNoteAsync(CancellationToken ct = default);
 
-    Task<NoteDto> AddSystemNoteAsync(string body, CancellationToken ct = default);
-    Task<NoteWriteResult> EditSystemNoteAsync(int noteId, string body, CancellationToken ct = default);
-    Task<NoteWriteResult> DeleteSystemNoteAsync(int noteId, CancellationToken ct = default);
+    // NotAuthor when the actor is neither the note's author nor allowed to manage any note; nothing is written.
+    Task<NoteDto> AddSystemNoteAsync(string body, string authorId, CancellationToken ct = default);
+    Task<NoteWriteResult> EditSystemNoteAsync(int noteId, string body, NoteActor actor, CancellationToken ct = default);
+    Task<NoteWriteResult> DeleteSystemNoteAsync(int noteId, NoteActor actor, CancellationToken ct = default);
 
     Task AddAlarmHistoryAsync(ApiAlarmStatus status, CancellationToken ct = default);
     Task AddDetectorHistoryAsync(ApiDetectorStatus status, CancellationToken ct = default);
@@ -104,11 +105,14 @@ public interface IDeviceDataStore
 
     // The behavior-note writes. NoSuchAnimal when the animal has no registry row -- unlike RegisterAnimalAsync /
     // SetAnimalNameAsync these deliberately do NOT create one, so a typo'd identifier cannot mint a phantom
-    // animal that then shows up in GET /animals.
-    Task<NoteWriteResult> AddBehaviorNoteAsync(string identifier, string body, CancellationToken ct = default);
-    Task<NoteWriteResult> EditBehaviorNoteAsync(string identifier, int noteId, string body,
+    // animal that then shows up in GET /animals. NotAuthor when the actor is neither the note's author nor allowed
+    // to manage any note; nothing is written.
+    Task<NoteWriteResult> AddBehaviorNoteAsync(string identifier, string body, string authorId,
         CancellationToken ct = default);
-    Task<NoteWriteResult> DeleteBehaviorNoteAsync(string identifier, int noteId, CancellationToken ct = default);
+    Task<NoteWriteResult> EditBehaviorNoteAsync(string identifier, int noteId, string body, NoteActor actor,
+        CancellationToken ct = default);
+    Task<NoteWriteResult> DeleteBehaviorNoteAsync(string identifier, int noteId, NoteActor actor,
+        CancellationToken ct = default);
 }
 
 public partial class DeviceDataStore(
@@ -171,7 +175,7 @@ public partial class DeviceDataStore(
 
         var items = await NoteSort.Apply(q, sort)
             .Skip(page.Skip).Take(page.PageSize)
-            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.CreatedAt, n.UpdatedAt))
+            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.AdminActionId, n.CreatedAt, n.UpdatedAt))
             .ToListAsync(ct);
 
         return new PagedResult<NoteDto>(items, page.Page, page.PageSize, total);
@@ -183,23 +187,24 @@ public partial class DeviceDataStore(
 
         return await db.SystemNotes.AsNoTracking()
             .OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
-            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.CreatedAt, n.UpdatedAt))
+            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.AdminActionId, n.CreatedAt, n.UpdatedAt))
             .FirstOrDefaultAsync(ct);
     }
 
-    public async Task<NoteDto> AddSystemNoteAsync(string body, CancellationToken ct = default)
+    public async Task<NoteDto> AddSystemNoteAsync(string body, string authorId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
-        var row = new Entities.SystemNote { Body = body };
+        var row = new Entities.SystemNote { Body = body, AuthorId = authorId };
         db.SystemNotes.Add(row);
         await db.SaveChangesAsync(ct);
 
         // Built after the save, so the timestamps are the ones ApplyAudit just stamped.
-        return new NoteDto(row.Id, row.Body, row.AuthorId, row.CreatedAt, row.UpdatedAt);
+        return new NoteDto(row.Id, row.Body, row.AuthorId, row.AdminActionId, row.CreatedAt, row.UpdatedAt);
     }
 
-    public async Task<NoteWriteResult> EditSystemNoteAsync(int noteId, string body, CancellationToken ct = default)
+    public async Task<NoteWriteResult> EditSystemNoteAsync(int noteId, string body, NoteActor actor,
+        CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
@@ -210,18 +215,24 @@ public partial class DeviceDataStore(
         if (row is null)
             return new NoteWriteResult(NoteWriteOutcome.NoSuchNote, null);
 
-        // A same-body edit is a successful no-op that does not bump UpdatedAt, matching SetAnimalNameAsync.
+        if (!NoteOwnership.TryAuthorize(row.AuthorId, actor, out var adminActionId))
+            return new NoteWriteResult(NoteWriteOutcome.NotAuthor, null);
+
+        // A same-body edit is a successful no-op that does not bump UpdatedAt, matching SetAnimalNameAsync -- so it
+        // neither records nor clears an admin action.
         if (row.Body != body)
         {
             row.Body = body;
+            row.AdminActionId = adminActionId;
             await db.SaveChangesAsync(ct);
         }
 
         return new NoteWriteResult(NoteWriteOutcome.Ok,
-            new NoteDto(row.Id, row.Body, row.AuthorId, row.CreatedAt, row.UpdatedAt));
+            new NoteDto(row.Id, row.Body, row.AuthorId, row.AdminActionId, row.CreatedAt, row.UpdatedAt));
     }
 
-    public async Task<NoteWriteResult> DeleteSystemNoteAsync(int noteId, CancellationToken ct = default)
+    public async Task<NoteWriteResult> DeleteSystemNoteAsync(int noteId, NoteActor actor,
+        CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
@@ -231,7 +242,12 @@ public partial class DeviceDataStore(
         if (row is null)
             return new NoteWriteResult(NoteWriteOutcome.NoSuchNote, null);
 
-        db.Remove(row);   // ApplyAudit converts this to a DeletedAt stamp
+        if (!NoteOwnership.TryAuthorize(row.AuthorId, actor, out var adminActionId))
+            return new NoteWriteResult(NoteWriteOutcome.NotAuthor, null);
+
+        // ApplyAudit converts the delete to a Modified row with a DeletedAt stamp, which also persists AdminActionId.
+        row.AdminActionId = adminActionId;
+        db.Remove(row);
         await db.SaveChangesAsync(ct);
 
         return new NoteWriteResult(NoteWriteOutcome.Ok, null);
@@ -463,7 +479,7 @@ public partial class DeviceDataStore(
             .Select(a => new AnimalDto(a.Id, a.Identifier, a.Name, a.TrainerNotes,
                 db.BehaviorNotes.Where(n => n.AnimalId == a.Id)
                     .OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
-                    .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.CreatedAt, n.UpdatedAt))
+                    .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.AdminActionId, n.CreatedAt, n.UpdatedAt))
                     .FirstOrDefault(),
                 a.CreatedAt, a.UpdatedAt))
             .ToListAsync(ct);
@@ -510,7 +526,7 @@ public partial class DeviceDataStore(
 
         var items = await NoteSort.Apply(q, sort)
             .Skip(page.Skip).Take(page.PageSize)
-            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.CreatedAt, n.UpdatedAt))
+            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.AdminActionId, n.CreatedAt, n.UpdatedAt))
             .ToListAsync(ct);
 
         return new PagedResult<NoteDto>(items, page.Page, page.PageSize, total);
@@ -531,13 +547,13 @@ public partial class DeviceDataStore(
         var note = await db.BehaviorNotes.AsNoTracking()
             .Where(n => n.AnimalId == row.Id)
             .OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
-            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.CreatedAt, n.UpdatedAt))
+            .Select(n => new NoteDto(n.Id, n.Body, n.AuthorId, n.AdminActionId, n.CreatedAt, n.UpdatedAt))
             .FirstOrDefaultAsync(ct);
 
         return new AnimalNotes(row.TrainerNotes, note);
     }
 
-    public async Task<NoteWriteResult> AddBehaviorNoteAsync(string identifier, string body,
+    public async Task<NoteWriteResult> AddBehaviorNoteAsync(string identifier, string body, string authorId,
         CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -546,16 +562,16 @@ public partial class DeviceDataStore(
         if (animalId == 0)
             return new NoteWriteResult(NoteWriteOutcome.NoSuchAnimal, null);
 
-        var row = new Entities.BehaviorNote { AnimalId = animalId, Body = body };
+        var row = new Entities.BehaviorNote { AnimalId = animalId, Body = body, AuthorId = authorId };
         db.BehaviorNotes.Add(row);
         await db.SaveChangesAsync(ct);
 
         return new NoteWriteResult(NoteWriteOutcome.Ok,
-            new NoteDto(row.Id, row.Body, row.AuthorId, row.CreatedAt, row.UpdatedAt));
+            new NoteDto(row.Id, row.Body, row.AuthorId, row.AdminActionId, row.CreatedAt, row.UpdatedAt));
     }
 
     public async Task<NoteWriteResult> EditBehaviorNoteAsync(string identifier, int noteId, string body,
-        CancellationToken ct = default)
+        NoteActor actor, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
@@ -570,17 +586,21 @@ public partial class DeviceDataStore(
         if (row is null)
             return new NoteWriteResult(NoteWriteOutcome.NoSuchNote, null);
 
+        if (!NoteOwnership.TryAuthorize(row.AuthorId, actor, out var adminActionId))
+            return new NoteWriteResult(NoteWriteOutcome.NotAuthor, null);
+
         if (row.Body != body)
         {
             row.Body = body;
+            row.AdminActionId = adminActionId;
             await db.SaveChangesAsync(ct);
         }
 
         return new NoteWriteResult(NoteWriteOutcome.Ok,
-            new NoteDto(row.Id, row.Body, row.AuthorId, row.CreatedAt, row.UpdatedAt));
+            new NoteDto(row.Id, row.Body, row.AuthorId, row.AdminActionId, row.CreatedAt, row.UpdatedAt));
     }
 
-    public async Task<NoteWriteResult> DeleteBehaviorNoteAsync(string identifier, int noteId,
+    public async Task<NoteWriteResult> DeleteBehaviorNoteAsync(string identifier, int noteId, NoteActor actor,
         CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -594,6 +614,10 @@ public partial class DeviceDataStore(
         if (row is null)
             return new NoteWriteResult(NoteWriteOutcome.NoSuchNote, null);
 
+        if (!NoteOwnership.TryAuthorize(row.AuthorId, actor, out var adminActionId))
+            return new NoteWriteResult(NoteWriteOutcome.NotAuthor, null);
+
+        row.AdminActionId = adminActionId;
         db.Remove(row);
         await db.SaveChangesAsync(ct);
 

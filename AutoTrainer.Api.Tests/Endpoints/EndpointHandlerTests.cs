@@ -78,7 +78,22 @@ public class EndpointHandlerTests
     {
         // Window parsing runs before any resolution/store access, so the collaborators are never touched.
         var result = await SessionEndpoints.GetSessionsCount(within: "banana", animal: null,
-            isAnalysisDeferred: null, device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+            isAnalysisDeferred: null, requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null,
+            requireReaches: null, requireAnalyzedTrials: null, longerThanSeconds: null,
+            device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+        Assert.IsType<BadRequest<string>>(result);
+    }
+
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task GetSessions_InvalidLongerThanSeconds_Returns400(double longerThanSeconds)
+    {
+        var result = await SessionEndpoints.GetSessions(within: null, animal: null, isAnalysisDeferred: null,
+            requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null, requireReaches: null,
+            requireAnalyzedTrials: null, longerThanSeconds: longerThanSeconds, page: null, pageSize: null,
+            device: null!, store: null!, storage: null!, ct: CancellationToken.None);
         Assert.IsType<BadRequest<string>>(result);
     }
 

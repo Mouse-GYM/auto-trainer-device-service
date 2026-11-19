@@ -1,3 +1,4 @@
+using AutoTrainer.Api.Auth;
 using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Data;
 using AutoTrainer.Api.Data.Stores;
@@ -15,9 +16,11 @@ public static class AnimalEndpoints
         animals.MapGet("/{id}", GetAnimalDetail);
         // The :int constraint means a non-numeric note id fails at routing rather than at binding.
         animals.MapGet("/{id}/behaviornotes", GetBehaviorNotes);
-        animals.MapPost("/{id}/behaviornotes", CreateBehaviorNote);
-        animals.MapPatch("/{id}/behaviornotes/{noteId:int}", EditBehaviorNote);
-        animals.MapDelete("/{id}/behaviornotes/{noteId:int}", DeleteBehaviorNote);
+        animals.MapPost("/{id}/behaviornotes", CreateBehaviorNote).RequirePermission(Permission.WriteNotes);
+        animals.MapPatch("/{id}/behaviornotes/{noteId:int}", EditBehaviorNote)
+            .RequirePermission(Permission.WriteNotes, Permission.ManageAnyNote);
+        animals.MapDelete("/{id}/behaviornotes/{noteId:int}", DeleteBehaviorNote)
+            .RequirePermission(Permission.WriteNotes, Permission.ManageAnyNote);
 
         // Singular: the currently-selected device animal (optionally overridden by ?animal=).
         var animal = app.MapGroup("/animal").LogRequestsInDevelopment(app).LogClientDisconnects();
@@ -79,16 +82,19 @@ public static class AnimalEndpoints
         return result is null ? NoAnimal(id) : TypedResults.Ok(result);
     }
 
-    internal static async Task<IResult> CreateBehaviorNote(string id, NoteWrite? write, IDeviceDataStore store,
-        AutotrainerDevice device, CancellationToken ct)
+    internal static async Task<IResult> CreateBehaviorNote(string id, NoteWrite? write, ClaimsPrincipal user,
+        IDeviceDataStore store, AutotrainerDevice device, CancellationToken ct)
     {
+        if (user.CallerId() is not { } authorId)
+            return TypedResults.Unauthorized();
+
         if (!SqliteStorage.IsValidIdentifier(id))
             return TypedResults.BadRequest($"Invalid animal identifier '{id}'.");
 
         if (!NotesText.TryAccept(write?.Body, out var body, out var err))
             return TypedResults.BadRequest(err);
 
-        var result = await store.AddBehaviorNoteAsync(id, body, ct);
+        var result = await store.AddBehaviorNoteAsync(id, body, authorId, ct);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchAnimal)
             return NoAnimal(id);
@@ -101,40 +107,52 @@ public static class AnimalEndpoints
     }
 
     internal static async Task<IResult> EditBehaviorNote(string id, int noteId, NoteWrite? write,
-        IDeviceDataStore store, AutotrainerDevice device, CancellationToken ct)
+        ClaimsPrincipal user, IDeviceDataStore store, AutotrainerDevice device, CancellationToken ct)
     {
+        if (NoteCaller.From(user) is not { } actor)
+            return TypedResults.Unauthorized();
+
         if (!SqliteStorage.IsValidIdentifier(id))
             return TypedResults.BadRequest($"Invalid animal identifier '{id}'.");
 
         if (!NotesText.TryAccept(write?.Body, out var body, out var err))
             return TypedResults.BadRequest(err);
 
-        var result = await store.EditBehaviorNoteAsync(id, noteId, body, ct);
+        var result = await store.EditBehaviorNoteAsync(id, noteId, body, actor, ct);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchAnimal)
             return NoAnimal(id);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchNote)
             return NoNote(id, noteId);
+
+        if (result.Outcome == NoteWriteOutcome.NotAuthor)
+            return TypedResults.Forbid();
 
         device.OnAnimalNoteChanged(id, result.Note!.Id, NoteChangeKind.Edited);
 
         return TypedResults.Ok(result.Note);
     }
 
-    internal static async Task<IResult> DeleteBehaviorNote(string id, int noteId, IDeviceDataStore store,
-        AutotrainerDevice device, CancellationToken ct)
+    internal static async Task<IResult> DeleteBehaviorNote(string id, int noteId, ClaimsPrincipal user,
+        IDeviceDataStore store, AutotrainerDevice device, CancellationToken ct)
     {
+        if (NoteCaller.From(user) is not { } actor)
+            return TypedResults.Unauthorized();
+
         if (!SqliteStorage.IsValidIdentifier(id))
             return TypedResults.BadRequest($"Invalid animal identifier '{id}'.");
 
-        var result = await store.DeleteBehaviorNoteAsync(id, noteId, ct);
+        var result = await store.DeleteBehaviorNoteAsync(id, noteId, actor, ct);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchAnimal)
             return NoAnimal(id);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchNote)
             return NoNote(id, noteId);
+
+        if (result.Outcome == NoteWriteOutcome.NotAuthor)
+            return TypedResults.Forbid();
 
         // The route value: a successful delete returns no note to read an id from.
         device.OnAnimalNoteChanged(id, noteId, NoteChangeKind.Deleted);

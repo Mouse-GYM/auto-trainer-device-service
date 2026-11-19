@@ -97,6 +97,9 @@ namespace AutoTrainer.Api.Data.Migrations.Device
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("AdminActionId")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("AnimalId")
                         .HasColumnType("INTEGER");
 
@@ -256,6 +259,9 @@ namespace AutoTrainer.Api.Data.Migrations.Device
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("AdminActionId")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("AuthorId")
                         .HasColumnType("TEXT");

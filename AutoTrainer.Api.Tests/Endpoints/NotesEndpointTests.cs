@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using AutoTrainer.Api.CommandQueue;
 using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Data.Stores;
@@ -55,8 +56,10 @@ public class NotesEndpointTests
         return count;
     }
 
+    private static readonly ClaimsPrincipal Technician = TestUsers.Signed("sub-1", "Technician");
+
     private static NoteDto Note(int id, string body) =>
-        new(id, body, null, DateTime.UtcNow, DateTime.UtcNow);
+        new(id, body, "sub-1", null, DateTime.UtcNow, DateTime.UtcNow);
 
     private static NoteWriteResult Ok(NoteDto? note) => new(NoteWriteOutcome.Ok, note);
 
@@ -99,10 +102,11 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
 
-        var result = await DeviceEndpoints.CreateSystemNote(null, deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.CreateSystemNote(null, Technician, deviceStore.Object, device, default);
 
         Assert.IsType<BadRequest<string>>(result);
-        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
         Assert.Equal(0, QueuedCount(device));
     }
 
@@ -111,10 +115,12 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
 
-        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite("   "), deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite("   "), Technician, deviceStore.Object,
+            device, default);
 
         Assert.IsType<BadRequest<string>>(result);
-        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -122,10 +128,12 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
 
-        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite(TooLong), deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite(TooLong), Technician, deviceStore.Object,
+            device, default);
 
         Assert.IsType<BadRequest<string>>(result);
-        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -133,9 +141,11 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
         var note = Note(7, "bench 3");
-        deviceStore.Setup(s => s.AddSystemNoteAsync("bench 3", It.IsAny<CancellationToken>())).ReturnsAsync(note);
+        deviceStore.Setup(s => s.AddSystemNoteAsync("bench 3", It.IsAny<string>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(note);
 
-        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite("bench 3"), deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite("bench 3"), Technician, deviceStore.Object,
+            device, default);
 
         var created = Assert.IsType<Created<NoteDto>>(result);
         Assert.Same(note, created.Value);
@@ -150,21 +160,23 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
 
-        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite(""), deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite(""), Technician, deviceStore.Object,
+            device, default);
 
         Assert.IsType<BadRequest<string>>(result);
         deviceStore.Verify(s => s.EditSystemNoteAsync(
-            It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<int>(), It.IsAny<string>(), It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task EditSystemNote_UnknownNote_Returns404_AndFiresNoHook()
     {
         var (device, _, deviceStore) = Build();
-        deviceStore.Setup(s => s.EditSystemNoteAsync(7, "x", It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.EditSystemNoteAsync(7, "x", It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Miss(NoteWriteOutcome.NoSuchNote));
 
-        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite("x"), deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite("x"), Technician, deviceStore.Object,
+            device, default);
 
         Assert.IsType<NotFound<string>>(result);
         Assert.Equal(0, QueuedCount(device));
@@ -175,10 +187,11 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
         var note = Note(7, "edited");
-        deviceStore.Setup(s => s.EditSystemNoteAsync(7, "edited", It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.EditSystemNoteAsync(7, "edited", It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(note));
 
-        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite("edited"), deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite("edited"), Technician, deviceStore.Object,
+            device, default);
 
         Assert.Same(note, Assert.IsType<Ok<NoteDto>>(result).Value);
         Assert.Equal(1, QueuedCount(device));
@@ -190,10 +203,10 @@ public class NotesEndpointTests
     public async Task DeleteSystemNote_UnknownNote_Returns404_AndFiresNoHook()
     {
         var (device, _, deviceStore) = Build();
-        deviceStore.Setup(s => s.DeleteSystemNoteAsync(7, It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.DeleteSystemNoteAsync(7, It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Miss(NoteWriteOutcome.NoSuchNote));
 
-        var result = await DeviceEndpoints.DeleteSystemNote(7, deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.DeleteSystemNote(7, Technician, deviceStore.Object, device, default);
 
         Assert.IsType<NotFound<string>>(result);
         Assert.Equal(0, QueuedCount(device));
@@ -205,14 +218,14 @@ public class NotesEndpointTests
     public async Task DeleteSystemNote_Succeeds_Returns204_AndNotifiesWithRouteNoteId()
     {
         var (device, clients, deviceStore) = Build();
-        deviceStore.Setup(s => s.DeleteSystemNoteAsync(7, It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.DeleteSystemNoteAsync(7, It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(null));
 
         var changes = new List<NoteChangeDto>();
         clients.Setup(c => c.NoteChanged(It.IsAny<NoteChangeDto>()))
             .Callback<NoteChangeDto>(changes.Add).Returns(Task.CompletedTask);
 
-        var result = await DeviceEndpoints.DeleteSystemNote(7, deviceStore.Object, device, default);
+        var result = await DeviceEndpoints.DeleteSystemNote(7, Technician, deviceStore.Object, device, default);
         await DrainAsync(device);
 
         Assert.IsType<NoContent>(result);
@@ -278,11 +291,11 @@ public class NotesEndpointTests
         var (device, _, deviceStore) = Build();
 
         var result = await AnimalEndpoints.CreateBehaviorNote("../escape", new NoteWrite("skittish"),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.IsType<BadRequest<string>>(result);
         deviceStore.Verify(s => s.AddBehaviorNoteAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -290,7 +303,8 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
 
-        var result = await AnimalEndpoints.CreateBehaviorNote("mouse-1", null, deviceStore.Object, device, default);
+        var result = await AnimalEndpoints.CreateBehaviorNote("mouse-1", null, Technician, deviceStore.Object, device,
+            default);
 
         Assert.IsType<BadRequest<string>>(result);
     }
@@ -301,11 +315,11 @@ public class NotesEndpointTests
         var (device, _, deviceStore) = Build();
 
         var result = await AnimalEndpoints.CreateBehaviorNote("mouse-1", new NoteWrite(" "),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.IsType<BadRequest<string>>(result);
         deviceStore.Verify(s => s.AddBehaviorNoteAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -314,22 +328,23 @@ public class NotesEndpointTests
         var (device, _, deviceStore) = Build();
 
         var result = await AnimalEndpoints.CreateBehaviorNote("mouse-1", new NoteWrite(TooLong),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.IsType<BadRequest<string>>(result);
         deviceStore.Verify(s => s.AddBehaviorNoteAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task CreateBehaviorNote_UnknownAnimal_Returns404_AndFiresNoHook()
     {
         var (device, _, deviceStore) = Build();
-        deviceStore.Setup(s => s.AddBehaviorNoteAsync("mouse-1", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.AddBehaviorNoteAsync("mouse-1", It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Miss(NoteWriteOutcome.NoSuchAnimal));
 
         var result = await AnimalEndpoints.CreateBehaviorNote("mouse-1", new NoteWrite("skittish"),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.IsType<NotFound<string>>(result);
         Assert.Equal(0, QueuedCount(device));
@@ -340,11 +355,12 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
         var note = Note(3, "skittish after 16:00");
-        deviceStore.Setup(s => s.AddBehaviorNoteAsync("mouse-1", "skittish after 16:00", It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.AddBehaviorNoteAsync("mouse-1", "skittish after 16:00", It.IsAny<string>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(note));
 
         var result = await AnimalEndpoints.CreateBehaviorNote("mouse-1", new NoteWrite("skittish after 16:00"),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         var created = Assert.IsType<Created<NoteDto>>(result);
         Assert.Same(note, created.Value);
@@ -358,11 +374,12 @@ public class NotesEndpointTests
     public async Task EditBehaviorNote_UnknownAnimal_Returns404_AndFiresNoHook()
     {
         var (device, _, deviceStore) = Build();
-        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "x", It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "x", It.IsAny<NoteActor>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Miss(NoteWriteOutcome.NoSuchAnimal));
 
         var result = await AnimalEndpoints.EditBehaviorNote("mouse-1", 3, new NoteWrite("x"),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.IsType<NotFound<string>>(result);
         Assert.Equal(0, QueuedCount(device));
@@ -373,11 +390,12 @@ public class NotesEndpointTests
     public async Task EditBehaviorNote_UnknownNote_Returns404_NamingTheNote()
     {
         var (device, _, deviceStore) = Build();
-        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "x", It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "x", It.IsAny<NoteActor>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Miss(NoteWriteOutcome.NoSuchNote));
 
         var result = await AnimalEndpoints.EditBehaviorNote("mouse-1", 3, new NoteWrite("x"),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.Contains("note 3", Assert.IsType<NotFound<string>>(result).Value);
         Assert.Equal(0, QueuedCount(device));
@@ -388,11 +406,12 @@ public class NotesEndpointTests
     {
         var (device, _, deviceStore) = Build();
         var note = Note(3, "edited");
-        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "edited", It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "edited", It.IsAny<NoteActor>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(note));
 
         var result = await AnimalEndpoints.EditBehaviorNote("mouse-1", 3, new NoteWrite("edited"),
-            deviceStore.Object, device, default);
+            Technician, deviceStore.Object, device, default);
 
         Assert.Same(note, Assert.IsType<Ok<NoteDto>>(result).Value);
         Assert.Equal(1, QueuedCount(device));
@@ -404,10 +423,12 @@ public class NotesEndpointTests
     public async Task DeleteBehaviorNote_UnknownNote_Returns404_AndFiresNoHook()
     {
         var (device, _, deviceStore) = Build();
-        deviceStore.Setup(s => s.DeleteBehaviorNoteAsync("mouse-1", 3, It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.DeleteBehaviorNoteAsync("mouse-1", 3, It.IsAny<NoteActor>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Miss(NoteWriteOutcome.NoSuchNote));
 
-        var result = await AnimalEndpoints.DeleteBehaviorNote("mouse-1", 3, deviceStore.Object, device, default);
+        var result = await AnimalEndpoints.DeleteBehaviorNote("mouse-1", 3, Technician, deviceStore.Object, device,
+            default);
 
         Assert.IsType<NotFound<string>>(result);
         Assert.Equal(0, QueuedCount(device));
@@ -417,18 +438,136 @@ public class NotesEndpointTests
     public async Task DeleteBehaviorNote_Succeeds_Returns204_AndNotifiesWithRouteNoteId()
     {
         var (device, clients, deviceStore) = Build();
-        deviceStore.Setup(s => s.DeleteBehaviorNoteAsync("mouse-1", 3, It.IsAny<CancellationToken>()))
+        deviceStore.Setup(s => s.DeleteBehaviorNoteAsync("mouse-1", 3, It.IsAny<NoteActor>(),
+            It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(null));
 
         var changes = new List<NoteChangeDto>();
         clients.Setup(c => c.NoteChanged(It.IsAny<NoteChangeDto>()))
             .Callback<NoteChangeDto>(changes.Add).Returns(Task.CompletedTask);
 
-        var result = await AnimalEndpoints.DeleteBehaviorNote("mouse-1", 3, deviceStore.Object, device, default);
+        var result = await AnimalEndpoints.DeleteBehaviorNote("mouse-1", 3, Technician, deviceStore.Object, device,
+            default);
         await DrainAsync(device);
 
         Assert.IsType<NoContent>(result);
         Assert.Equal(new NoteChangeDto(NoteScope.Behavior, "mouse-1", 3, NoteChangeKind.Deleted),
             Assert.Single(changes));
+    }
+
+    // ---- Callers and ownership ----
+
+    private static readonly ClaimsPrincipal Admin = TestUsers.Signed("sub-admin", "Admin");
+
+    private static NoteWriteResult NotAuthor => new(NoteWriteOutcome.NotAuthor, null);
+
+    [Fact]
+    public async Task CreateSystemNote_PassesTheCallerAsAuthor()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.AddSystemNoteAsync("bench 3", "sub-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Note(7, "bench 3"));
+
+        await DeviceEndpoints.CreateSystemNote(new NoteWrite("bench 3"), Technician, deviceStore.Object, device,
+            default);
+
+        deviceStore.Verify(s => s.AddSystemNoteAsync("bench 3", "sub-1", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateSystemNote_AnonymousCaller_ReturnsUnauthorized_WithoutWriting()
+    {
+        var (device, _, deviceStore) = Build();
+
+        var result = await DeviceEndpoints.CreateSystemNote(new NoteWrite("bench 3"), TestUsers.Anonymous,
+            deviceStore.Object, device, default);
+
+        Assert.IsType<UnauthorizedHttpResult>(result);
+        deviceStore.Verify(s => s.AddSystemNoteAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EditSystemNote_AdminCaller_PassesManageAnyToTheStore()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.EditSystemNoteAsync(7, "x", It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(Note(7, "x")));
+
+        await DeviceEndpoints.EditSystemNote(7, new NoteWrite("x"), Admin, deviceStore.Object, device, default);
+
+        deviceStore.Verify(s => s.EditSystemNoteAsync(7, "x", new NoteActor("sub-admin", true),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task EditSystemNote_NotAuthor_ReturnsForbid_AndFiresNoHook()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.EditSystemNoteAsync(7, "x", It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotAuthor);
+
+        var result = await DeviceEndpoints.EditSystemNote(7, new NoteWrite("x"), Technician, deviceStore.Object,
+            device, default);
+
+        Assert.IsType<ForbidHttpResult>(result);
+        Assert.Equal(0, QueuedCount(device));
+    }
+
+    [Fact]
+    public async Task DeleteSystemNote_NotAuthor_ReturnsForbid_AndFiresNoHook()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.DeleteSystemNoteAsync(7, It.IsAny<NoteActor>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotAuthor);
+
+        var result = await DeviceEndpoints.DeleteSystemNote(7, Technician, deviceStore.Object, device, default);
+
+        Assert.IsType<ForbidHttpResult>(result);
+        Assert.Equal(0, QueuedCount(device));
+    }
+
+    [Fact]
+    public async Task CreateBehaviorNote_PassesTheCallerAsAuthor()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.AddBehaviorNoteAsync("mouse-1", "skittish", "sub-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(Note(3, "skittish")));
+
+        await AnimalEndpoints.CreateBehaviorNote("mouse-1", new NoteWrite("skittish"), Technician, deviceStore.Object,
+            device, default);
+
+        deviceStore.Verify(s => s.AddBehaviorNoteAsync("mouse-1", "skittish", "sub-1",
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task EditBehaviorNote_NotAuthor_ReturnsForbid_AndFiresNoHook()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.EditBehaviorNoteAsync("mouse-1", 3, "x", It.IsAny<NoteActor>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotAuthor);
+
+        var result = await AnimalEndpoints.EditBehaviorNote("mouse-1", 3, new NoteWrite("x"), Technician,
+            deviceStore.Object, device, default);
+
+        Assert.IsType<ForbidHttpResult>(result);
+        Assert.Equal(0, QueuedCount(device));
+    }
+
+    [Fact]
+    public async Task DeleteBehaviorNote_NotAuthor_ReturnsForbid_AndFiresNoHook()
+    {
+        var (device, _, deviceStore) = Build();
+        deviceStore.Setup(s => s.DeleteBehaviorNoteAsync("mouse-1", 3, It.IsAny<NoteActor>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotAuthor);
+
+        var result = await AnimalEndpoints.DeleteBehaviorNote("mouse-1", 3, Technician, deviceStore.Object, device,
+            default);
+
+        Assert.IsType<ForbidHttpResult>(result);
+        Assert.Equal(0, QueuedCount(device));
     }
 }

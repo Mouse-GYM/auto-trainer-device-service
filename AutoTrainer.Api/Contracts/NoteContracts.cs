@@ -2,9 +2,12 @@ namespace AutoTrainer.Api.Contracts;
 
 // One note, in every context: the paged log, a mutation response, the live model, and the animal DTOs.
 // WrittenAt/EditedAt are the row's CreatedAt/UpdatedAt -- renamed like AlarmDto.ObservedAt, so no raw audit
-// column reaches the wire. EditedAt equals WrittenAt on a note that has never been edited. AuthorId is always
-// null today; it is a reserved slot, not an accepted input.
-public sealed record NoteDto(int Id, string Body, string? AuthorId, DateTime WrittenAt, DateTime EditedAt);
+// column reaches the wire. EditedAt equals WrittenAt on a note that has never been edited. AuthorId is the
+// creator's Cognito sub, null for notes written before sign-in existed; AdminActionId is the sub of an admin
+// who last acted on someone else's note. Both are ids only -- the dashboard resolves names -- and neither is an
+// accepted input.
+public sealed record NoteDto(int Id, string Body, string? AuthorId, string? AdminActionId, DateTime WrittenAt,
+    DateTime EditedAt);
 
 // Request body for a note create (POST) and edit (PATCH). Body is the only writable member; a missing or blank
 // one is a 400, since deleting the note is how a note is removed.

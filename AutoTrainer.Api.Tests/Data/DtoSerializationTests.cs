@@ -91,11 +91,12 @@ public class DtoSerializationTests
     public void NoteDto_ExposesWrittenAndEditedAt_DropsAuditColumns()
     {
         var json = JsonSerializer.Serialize(
-            new NoteDto(1, "bench 3, left rack", null, DateTime.UtcNow, DateTime.UtcNow), JsonDefaults.CamelCase);
+            new NoteDto(1, "bench 3, left rack", null, null, DateTime.UtcNow, DateTime.UtcNow), JsonDefaults.CamelCase);
 
         Assert.Contains("\"writtenAt\":", json);
         Assert.Contains("\"editedAt\":", json);
         Assert.Contains("\"authorId\":null", json);
+        Assert.Contains("\"adminActionId\":null", json);
         Assert.DoesNotContain("createdAt", json);
         Assert.DoesNotContain("updatedAt", json);
         Assert.DoesNotContain("deletedAt", json);

@@ -21,6 +21,30 @@ public sealed record TrialEventValues(string SessionId, int TrialId, string? Bat
 // GetTrialsAsync).
 public readonly record struct TrialFilter(bool? AnalysisPerformed);
 
+// Session list/count filters. All are optional and combine with AND. Since is on CreatedAt (null = no window).
+//
+// The four Require*Trial flags constrain a SINGLE trial: with several set, the session must contain at least one
+// trial satisfying all of them at once, not one trial per flag. RequireReachesTrial means at least one right-hand
+// hand reach, the same rows TrialDto.RightHandReachEventCount counts. False means "no constraint", never "must
+// lack".
+//
+// RequireAnalyzedTrials tests the session-level AnalysisTrialCount reported by the session-ended event, so a
+// session that never ended (null count) does not match. LongerThanSeconds is strict (EndedAt - StartedAt > value)
+// and drops any session missing either timestamp.
+public readonly record struct SessionFilter(
+    DateTime? Since = null,
+    bool? IsAnalysisDeferred = null,
+    bool RequirePelletSeenTrial = false,
+    bool RequireAnimalSeenTrial = false,
+    bool RequireRightHandSeenTrial = false,
+    bool RequireReachesTrial = false,
+    bool RequireAnalyzedTrials = false,
+    double? LongerThanSeconds = null)
+{
+    public bool RequiresQualifyingTrial =>
+        RequirePelletSeenTrial || RequireAnimalSeenTrial || RequireRightHandSeenTrial || RequireReachesTrial;
+}
+
 // Sort fields the trials-by-session queries understand (both the /trials list and the session expand=trials
 // path). Only `identifier` is supported today; the shared `sort` convention (see SortRequest) and default
 // order are otherwise the same as every other list endpoint.
@@ -131,12 +155,10 @@ public interface IAnimalDataStore
 
     Task<int> CountIntertrialResultsAsync(string identifier, DateTime since, CancellationToken ct = default);
 
-    // since is optional: null means no time window (return every session for the animal).
-    Task<PagedResult<SessionSummaryDto>> GetSessionsAsync(string identifier, DateTime? since,
-        bool? isAnalysisDeferred, PageRequest page, CancellationToken ct = default);
+    Task<PagedResult<SessionSummaryDto>> GetSessionsAsync(string identifier, SessionFilter filter,
+        PageRequest page, CancellationToken ct = default);
 
-    Task<int> CountSessionsAsync(string identifier, DateTime? since, bool? isAnalysisDeferred,
-        CancellationToken ct = default);
+    Task<int> CountSessionsAsync(string identifier, SessionFilter filter, CancellationToken ct = default);
 
     Task<SessionDetailDto?> GetSessionAsync(string identifier, string sessionId, SessionExpand expand,
         SortRequest trialSort, CancellationToken ct = default);
@@ -711,15 +733,15 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             r.Trial.BatchAnalysis != null ? r.Trial.BatchAnalysis.Identifier : null,
             r.FoodConsumed, r.SuccessfulReaches, r.TotalReaches, r.RhMaxVpList);
 
-    public async Task<PagedResult<SessionSummaryDto>> GetSessionsAsync(string identifier, DateTime? since,
-        bool? isAnalysisDeferred, PageRequest page, CancellationToken ct = default)
+    public async Task<PagedResult<SessionSummaryDto>> GetSessionsAsync(string identifier, SessionFilter filter,
+        PageRequest page, CancellationToken ct = default)
     {
         if (!CanRead(identifier))
             return PagedResult<SessionSummaryDto>.Empty(page.Page, page.PageSize);
 
         await using var db = factory.Create(identifier);
 
-        var q = FilteredSessions(db, since, isAnalysisDeferred);
+        var q = FilteredSessions(db, filter);
 
         var total = await q.CountAsync(ct);
 
@@ -734,26 +756,46 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         return new PagedResult<SessionSummaryDto>(items, page.Page, page.PageSize, total);
     }
 
-    public async Task<int> CountSessionsAsync(string identifier, DateTime? since, bool? isAnalysisDeferred,
-        CancellationToken ct = default)
+    public async Task<int> CountSessionsAsync(string identifier, SessionFilter filter, CancellationToken ct = default)
     {
         if (!CanRead(identifier))
             return 0;
 
         await using var db = factory.Create(identifier);
-        return await FilteredSessions(db, since, isAnalysisDeferred).CountAsync(ct);
+        return await FilteredSessions(db, filter).CountAsync(ct);
     }
 
     // Shared filtered query behind GetSessionsAsync/CountSessionsAsync. Time window is on CreatedAt (always
     // present) so a session first seen mid-stream (null StartedAt) is not dropped; no window returns all.
-    private static IQueryable<Entities.Session> FilteredSessions(AnimalDbContext db, DateTime? since,
-        bool? isAnalysisDeferred)
+    private static IQueryable<Entities.Session> FilteredSessions(AnimalDbContext db, SessionFilter filter)
     {
         var q = db.Sessions.AsNoTracking();
-        if (since is { } s)
+        if (filter.Since is { } s)
             q = q.Where(x => x.CreatedAt >= s);
-        if (isAnalysisDeferred is { } d)
+        if (filter.IsAnalysisDeferred is { } d)
             q = q.Where(x => x.IsAnalysisDeferred == d);
+        if (filter.RequireAnalyzedTrials)
+            q = q.Where(x => x.AnalysisTrialCount > 0);
+        if (filter.LongerThanSeconds is { } secs)
+            q = q.Where(x => x.StartedAt != null && x.EndedAt != null && x.EndedAt > x.StartedAt.Value.AddSeconds(secs));
+
+        if (filter.RequiresQualifyingTrial)
+        {
+            // Every flag narrows the same trial set, so all of them must hold on one trial (see SessionFilter).
+            var trials = db.Trials.AsQueryable();
+            if (filter.RequirePelletSeenTrial)
+                trials = trials.Where(t => t.PelletSeenAt != null);
+            if (filter.RequireAnimalSeenTrial)
+                trials = trials.Where(t => t.AnimalSeenAt != null);
+            if (filter.RequireRightHandSeenTrial)
+                trials = trials.Where(t => t.RightHandSeenAt != null);
+            if (filter.RequireReachesTrial)
+                trials = trials.Where(t => t.IntertrialResult != null
+                    && t.IntertrialResult.HandReachEvents.Any(r => r.Method == ReachEventMethod.RightHandCode));
+
+            q = q.Where(x => trials.Any(t => t.SessionId == x.Id));
+        }
+
         return q;
     }
 

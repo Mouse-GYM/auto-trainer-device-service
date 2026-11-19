@@ -22,19 +22,16 @@ public static class SessionEndpoints
         return app;
     }
 
+    // The require* flags are "must have" switches: true adds the constraint, false or absent leaves it off. The
+    // four trial flags must all hold on the SAME trial; see SessionFilter for the exact semantics of each.
     internal static async Task<IResult> GetSessions(string? within, string? animal, bool? isAnalysisDeferred,
-        int? page, int? pageSize, AutotrainerDevice device, IAnimalDataStore store, ISqliteStorage storage,
-        CancellationToken ct)
+        bool? requirePelletSeen, bool? requireAnimalSeen, bool? requireRightHandSeen, bool? requireReaches,
+        bool? requireAnalyzedTrials, double? longerThanSeconds, int? page, int? pageSize, AutotrainerDevice device,
+        IAnimalDataStore store, ISqliteStorage storage, CancellationToken ct)
     {
-        // Unlike the device time-series endpoints, sessions default to NO time window: an unspecified `within`
-        // returns every session for the animal (total = the animal's session count).
-        DateTime? since = null;
-        if (!string.IsNullOrWhiteSpace(within))
-        {
-            if (!TimeWindow.TryParse(within, out var window))
-                return TypedResults.BadRequest($"Invalid time window '{within}'. {TimeWindow.Usage}");
-            since = window.StartUtc(DateTime.UtcNow);
-        }
+        if (!TryBuildFilter(within, isAnalysisDeferred, requirePelletSeen, requireAnimalSeen, requireRightHandSeen,
+                requireReaches, requireAnalyzedTrials, longerThanSeconds, out var filter, out var badRequest))
+            return badRequest;
 
         var pr = PageRequest.From(page, pageSize);
 
@@ -42,28 +39,63 @@ public static class SessionEndpoints
         if (res.Error is { } error) return error;
         if (res.Empty) return TypedResults.Ok(PagedResult<SessionSummaryDto>.Empty(pr.Page, pr.PageSize));
 
-        var result = await store.GetSessionsAsync(res.Identifier!, since, isAnalysisDeferred, pr, ct);
+        var result = await store.GetSessionsAsync(res.Identifier!, filter, pr, ct);
         return TypedResults.Ok(result);
     }
 
-    // Count analogue of GetSessions: same filters (within, animal, isAnalysisDeferred), no paging.
+    // Count analogue of GetSessions: same filters, no paging.
     internal static async Task<IResult> GetSessionsCount(string? within, string? animal, bool? isAnalysisDeferred,
-        AutotrainerDevice device, IAnimalDataStore store, ISqliteStorage storage, CancellationToken ct)
+        bool? requirePelletSeen, bool? requireAnimalSeen, bool? requireRightHandSeen, bool? requireReaches,
+        bool? requireAnalyzedTrials, double? longerThanSeconds, AutotrainerDevice device, IAnimalDataStore store,
+        ISqliteStorage storage, CancellationToken ct)
     {
-        DateTime? since = null;
-        if (!string.IsNullOrWhiteSpace(within))
-        {
-            if (!TimeWindow.TryParse(within, out var window))
-                return TypedResults.BadRequest($"Invalid time window '{within}'. {TimeWindow.Usage}");
-            since = window.StartUtc(DateTime.UtcNow);
-        }
+        if (!TryBuildFilter(within, isAnalysisDeferred, requirePelletSeen, requireAnimalSeen, requireRightHandSeen,
+                requireReaches, requireAnalyzedTrials, longerThanSeconds, out var filter, out var badRequest))
+            return badRequest;
 
         var res = AnimalResolution.Resolve(animal, device.Animal?.Identifier, storage);
         if (res.Error is { } error) return error;
         if (res.Empty) return TypedResults.Ok(new CountDto(0));
 
-        var count = await store.CountSessionsAsync(res.Identifier!, since, isAnalysisDeferred, ct);
+        var count = await store.CountSessionsAsync(res.Identifier!, filter, ct);
         return TypedResults.Ok(new CountDto(count));
+    }
+
+    private static bool TryBuildFilter(string? within, bool? isAnalysisDeferred, bool? requirePelletSeen,
+        bool? requireAnimalSeen, bool? requireRightHandSeen, bool? requireReaches, bool? requireAnalyzedTrials,
+        double? longerThanSeconds, out SessionFilter filter, out IResult badRequest)
+    {
+        filter = default;
+        badRequest = null!;
+
+        // Unlike the device time-series endpoints, sessions default to NO time window: an unspecified `within`
+        // returns every session for the animal (total = the animal's session count).
+        DateTime? since = null;
+        if (!string.IsNullOrWhiteSpace(within))
+        {
+            if (!TimeWindow.TryParse(within, out var window))
+            {
+                badRequest = TypedResults.BadRequest($"Invalid time window '{within}'. {TimeWindow.Usage}");
+                return false;
+            }
+            since = window.StartUtc(DateTime.UtcNow);
+        }
+
+        if (longerThanSeconds is { } secs && (!double.IsFinite(secs) || secs < 0))
+        {
+            badRequest = TypedResults.BadRequest(
+                $"Invalid longerThanSeconds '{secs}'. Use a non-negative number of seconds.");
+            return false;
+        }
+
+        filter = new SessionFilter(since, isAnalysisDeferred,
+            RequirePelletSeenTrial: requirePelletSeen == true,
+            RequireAnimalSeenTrial: requireAnimalSeen == true,
+            RequireRightHandSeenTrial: requireRightHandSeen == true,
+            RequireReachesTrial: requireReaches == true,
+            RequireAnalyzedTrials: requireAnalyzedTrials == true,
+            LongerThanSeconds: longerThanSeconds);
+        return true;
     }
 
     internal static async Task<IResult> GetSession(string sessionId, string? animal, string? expand, string? sort,

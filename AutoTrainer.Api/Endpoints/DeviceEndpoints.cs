@@ -1,4 +1,5 @@
 using AutoTrainer.Api.ApiTypes;
+using AutoTrainer.Api.Auth;
 using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Data.Stores;
 using AutoTrainer.Api.Models;
@@ -19,9 +20,11 @@ public static class DeviceEndpoints
         device.MapGet("/events", GetApiEventHistory);
         // The :int constraint means a non-numeric id fails at routing rather than at binding.
         device.MapGet("/systemnotes", GetSystemNotes);
-        device.MapPost("/systemnotes", CreateSystemNote);
-        device.MapPatch("/systemnotes/{noteId:int}", EditSystemNote);
-        device.MapDelete("/systemnotes/{noteId:int}", DeleteSystemNote);
+        device.MapPost("/systemnotes", CreateSystemNote).RequirePermission(Permission.WriteNotes);
+        device.MapPatch("/systemnotes/{noteId:int}", EditSystemNote)
+            .RequirePermission(Permission.WriteNotes, Permission.ManageAnyNote);
+        device.MapDelete("/systemnotes/{noteId:int}", DeleteSystemNote)
+            .RequirePermission(Permission.WriteNotes, Permission.ManageAnyNote);
 
         return app;
     }
@@ -134,13 +137,16 @@ public static class DeviceEndpoints
         return TypedResults.Ok(result);
     }
 
-    internal static async Task<IResult> CreateSystemNote(NoteWrite? write, IDeviceDataStore store,
-        AutotrainerDevice device, CancellationToken ct)
+    internal static async Task<IResult> CreateSystemNote(NoteWrite? write, ClaimsPrincipal user,
+        IDeviceDataStore store, AutotrainerDevice device, CancellationToken ct)
     {
+        if (user.CallerId() is not { } authorId)
+            return TypedResults.Unauthorized();
+
         if (!NotesText.TryAccept(write?.Body, out var body, out var err))
             return TypedResults.BadRequest(err);
 
-        var note = await store.AddSystemNoteAsync(body, ct);
+        var note = await store.AddSystemNoteAsync(body, authorId, ct);
 
         // After the awaited write: the queued action re-reads the store, so enqueueing it first would race
         // the commit.
@@ -149,29 +155,41 @@ public static class DeviceEndpoints
         return TypedResults.Created($"/device/systemnotes/{note.Id}", note);
     }
 
-    internal static async Task<IResult> EditSystemNote(int noteId, NoteWrite? write, IDeviceDataStore store,
-        AutotrainerDevice device, CancellationToken ct)
+    internal static async Task<IResult> EditSystemNote(int noteId, NoteWrite? write, ClaimsPrincipal user,
+        IDeviceDataStore store, AutotrainerDevice device, CancellationToken ct)
     {
+        if (NoteCaller.From(user) is not { } actor)
+            return TypedResults.Unauthorized();
+
         if (!NotesText.TryAccept(write?.Body, out var body, out var err))
             return TypedResults.BadRequest(err);
 
-        var result = await store.EditSystemNoteAsync(noteId, body, ct);
+        var result = await store.EditSystemNoteAsync(noteId, body, actor, ct);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchNote)
             return TypedResults.NotFound($"No system note {noteId}.");
+
+        if (result.Outcome == NoteWriteOutcome.NotAuthor)
+            return TypedResults.Forbid();
 
         device.OnSystemNoteChanged(result.Note!.Id, NoteChangeKind.Edited);
 
         return TypedResults.Ok(result.Note);
     }
 
-    internal static async Task<IResult> DeleteSystemNote(int noteId, IDeviceDataStore store,
+    internal static async Task<IResult> DeleteSystemNote(int noteId, ClaimsPrincipal user, IDeviceDataStore store,
         AutotrainerDevice device, CancellationToken ct)
     {
-        var result = await store.DeleteSystemNoteAsync(noteId, ct);
+        if (NoteCaller.From(user) is not { } actor)
+            return TypedResults.Unauthorized();
+
+        var result = await store.DeleteSystemNoteAsync(noteId, actor, ct);
 
         if (result.Outcome == NoteWriteOutcome.NoSuchNote)
             return TypedResults.NotFound($"No system note {noteId}.");
+
+        if (result.Outcome == NoteWriteOutcome.NotAuthor)
+            return TypedResults.Forbid();
 
         // The route value: a successful delete returns no note to read an id from.
         device.OnSystemNoteChanged(noteId, NoteChangeKind.Deleted);

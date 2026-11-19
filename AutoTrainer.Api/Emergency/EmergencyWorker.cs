@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using AutoTrainer.Api.ApiTypes;
+using AutoTrainer.Api.Aws;
 using AutoTrainer.Api.Models;
 using AutoTrainer.Api.Options;
 
@@ -11,23 +12,18 @@ public partial class EmergencyWorker : BackgroundService
 
     private readonly AutotrainerDevice _device;
 
-    private readonly MessageQueueOptions _options;
+    private readonly AwsOptions _aws;
+
+    private readonly IAwsClientFactory _awsClients;
 
     private readonly ILogger<EmergencyWorker> _logger;
 
-    private IAmazonSimpleNotificationService? _snsClient;
-
     private static readonly JsonSerializerOptions messageSerializerOptions = JsonDefaults.CamelCase;
 
-    public EmergencyWorker(IEmergencyQueue queue, AutotrainerDevice device, IOptions<MessageQueueOptions> options, ILogger<EmergencyWorker> logger)
+    public EmergencyWorker(IEmergencyQueue queue, AutotrainerDevice device, IOptions<AwsOptions> aws,
+        IAwsClientFactory awsClients, ILogger<EmergencyWorker> logger)
     {
-        (_queue, _device, _options, _logger) = (queue, device, options.Value, logger);
-    }
-
-    public override void Dispose()
-    {
-        _snsClient?.Dispose();
-        base.Dispose();
+        (_queue, _device, _aws, _awsClients, _logger) = (queue, device, aws.Value, awsClients, logger);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -53,12 +49,12 @@ public partial class EmergencyWorker : BackgroundService
         LogExiting(DateTimeOffset.Now);
     }
 
-    // internal so tests can drive it directly, without the hosted-service loop or an SNS client.
+    // internal so tests can drive it directly, without the hosted-service loop.
     internal async Task HandleEmergencyAsync(ApiEvent apiEvent)
     {
-        if (!_options.SnS.IsConfigured)
+        if (!_aws.IsSnsConfigured)
         {
-            LogCredentialsNotSet();
+            LogSnsNotConfigured();
             return;
         }
 
@@ -70,10 +66,7 @@ public partial class EmergencyWorker : BackgroundService
             apiEvent, payload, _device.Configuration.DeviceId,
             _device.GetActiveAlarms(), _device.GetActiveDetectors());
 
-        _snsClient ??= new AmazonSimpleNotificationServiceClient(
-            new BasicAWSCredentials(_options.SnS.AccessKeyId, _options.SnS.AccessKey), RegionEndpoint.USEast2);
-
-        if (await PublishToTopicAsync(_snsClient, _options.SnS.TopicArn, subject, alertMessage))
+        if (await PublishToTopicAsync(_awsClients.GetSnsClient(), _aws.Sns.TopicArn, subject, alertMessage))
         {
             // Not a direct store call: the stamp goes through the device's update channel so it stays
             // serialized with the history insert and works in either arrival order.
@@ -180,9 +173,7 @@ public partial class EmergencyWorker : BackgroundService
     }
 
     // Returns whether the publish succeeded, so only a delivered notification is recorded as sent.
-    // internal virtual is the test seam: tests override it rather than constructing an SNS client, which
-    // leaves the production client creation and lifetime untouched.
-    internal virtual async Task<bool> PublishToTopicAsync(IAmazonSimpleNotificationService client, string topicArn, string subject, string messageText)
+    private async Task<bool> PublishToTopicAsync(IAmazonSimpleNotificationService client, string topicArn, string subject, string messageText)
     {
         try
         {
@@ -213,8 +204,8 @@ public partial class EmergencyWorker : BackgroundService
     [LoggerMessage(Level = LogLevel.Information, Message = "EmergencyWorker exiting at: {time}")]
     private partial void LogExiting(DateTimeOffset time);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "AWS credentials are not set. Skipping SNS publish.")]
-    private partial void LogCredentialsNotSet();
+    [LoggerMessage(Level = LogLevel.Warning, Message = "SNS is not configured (AWS region, credentials and topic ARN are all required). Skipping SNS publish.")]
+    private partial void LogSnsNotConfigured();
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Successfully published message ID: {id}")]
     private partial void LogPublished(string id);

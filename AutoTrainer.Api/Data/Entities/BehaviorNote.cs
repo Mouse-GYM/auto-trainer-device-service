@@ -9,6 +9,10 @@ public class BehaviorNote : SoftDeleteEntity
 
     public string Body { get; set; } = "";
 
-    // Reserved for attribution; written null for every entry today -- the service has no identity.
+    // The Cognito sub of the caller who created the note; null for notes written before sign-in existed.
     public string? AuthorId { get; set; }
+
+    // The sub of a caller who last edited, or deleted, this note only because they may manage any note.
+    // Cleared when the author next edits or deletes it; never set when the author acts.
+    public string? AdminActionId { get; set; }
 }

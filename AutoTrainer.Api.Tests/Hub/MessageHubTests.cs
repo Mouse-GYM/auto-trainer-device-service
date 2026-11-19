@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using AutoTrainer.Api.ApiTypes;
 using AutoTrainer.Api.CommandQueue;
@@ -5,6 +6,7 @@ using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Hub;
 using AutoTrainer.Api.Video;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -14,7 +16,17 @@ namespace AutoTrainer.Api.Tests.Hub;
 // hop: the producer answers FAILED ("requires data") for an absent one.
 public class MessageHubTests
 {
-    private static (MessageHub hub, Mock<ICommandTaskQueue> queue, List<ApiCommandRequest> queued) Build()
+    private static HubCallerContext Caller(ClaimsPrincipal user, string connectionId = "conn-1")
+    {
+        var context = new Mock<HubCallerContext>();
+        context.Setup(c => c.User).Returns(user);
+        context.Setup(c => c.ConnectionId).Returns(connectionId);
+        return context.Object;
+    }
+
+    // Defaults to a Researcher, who may issue every command kind, so the forwarding tests are about forwarding.
+    private static (MessageHub hub, Mock<ICommandTaskQueue> queue, List<ApiCommandRequest> queued,
+        Mock<IMessageHub> all) Build(ClaimsPrincipal? user = null)
     {
         var queued = new List<ApiCommandRequest>();
         var queue = new Mock<ICommandTaskQueue>();
@@ -22,10 +34,17 @@ public class MessageHubTests
             .Callback<ApiCommandRequest>(queued.Add)
             .Returns(ValueTask.CompletedTask);
 
+        var all = new Mock<IMessageHub>();
         var clients = new Mock<IHubCallerClients<IMessageHub>>();
-        clients.Setup(c => c.All).Returns(new Mock<IMessageHub>().Object);
+        clients.Setup(c => c.All).Returns(all.Object);
 
-        return (new MessageHub(new Mock<IWebRtcSessionManager>().Object) { Clients = clients.Object }, queue, queued);
+        var hub = new MessageHub(new Mock<IWebRtcSessionManager>().Object, NullLogger<MessageHub>.Instance)
+        {
+            Clients = clients.Object,
+            Context = Caller(user ?? TestUsers.Signed("sub-r", "Researcher"))
+        };
+
+        return (hub, queue, queued, all);
     }
 
     // What a real client sends: SignalR's JSON protocol binds an object member to JsonElement, so the queued
@@ -36,7 +55,7 @@ public class MessageHubTests
     [Fact]
     public async Task RequestCommand_ForwardsTheEnabledPayload()
     {
-        var (hub, queue, queued) = Build();
+        var (hub, queue, queued, _) = Build();
 
         await hub.RequestCommand(new HubCommandRequest
         {
@@ -58,7 +77,7 @@ public class MessageHubTests
     [Fact]
     public async Task RequestCommand_ForwardsFalseRatherThanDroppingIt()
     {
-        var (hub, queue, queued) = Build();
+        var (hub, queue, queued, _) = Build();
 
         await hub.RequestCommand(new HubCommandRequest
         {
@@ -75,7 +94,7 @@ public class MessageHubTests
     [Fact]
     public async Task RequestCommand_ForwardsAnyPayloadShape()
     {
-        var (hub, queue, queued) = Build();
+        var (hub, queue, queued, _) = Build();
 
         await hub.RequestCommand(new HubCommandRequest
         {
@@ -91,7 +110,7 @@ public class MessageHubTests
     [Fact]
     public async Task RequestCommand_WithNoPayload_QueuesNullData()
     {
-        var (hub, queue, queued) = Build();
+        var (hub, queue, queued, _) = Build();
 
         await hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.GetStatus }, queue.Object);
 
@@ -111,7 +130,11 @@ public class MessageHubTests
         var clients = new Mock<IHubCallerClients<IMessageHub>>();
         clients.Setup(c => c.All).Returns(all.Object);
 
-        var hub = new MessageHub(new Mock<IWebRtcSessionManager>().Object) { Clients = clients.Object };
+        var hub = new MessageHub(new Mock<IWebRtcSessionManager>().Object, NullLogger<MessageHub>.Instance)
+        {
+            Clients = clients.Object,
+            Context = Caller(TestUsers.Signed("sub-r", "Researcher"))
+        };
         var request = new HubCommandRequest
         {
             Command = ApiCommandKind.SetTunnelSweepEnabled,
@@ -126,10 +149,10 @@ public class MessageHubTests
     private static (MessageHub hub, Mock<IWebRtcSessionManager> sessions) BuildLiveFeed(string connectionId)
     {
         var sessions = new Mock<IWebRtcSessionManager>();
-        var context = new Mock<HubCallerContext>();
-        context.Setup(c => c.ConnectionId).Returns(connectionId);
-
-        return (new MessageHub(sessions.Object) { Context = context.Object }, sessions);
+        return (new MessageHub(sessions.Object, NullLogger<MessageHub>.Instance)
+        {
+            Context = Caller(TestUsers.Anonymous, connectionId)
+        }, sessions);
     }
 
     [Fact]
@@ -186,5 +209,85 @@ public class MessageHubTests
         await hub.OnDisconnectedAsync(null);
 
         sessions.Verify(s => s.CloseSessionsFor("conn-7"), Times.Once);
+    }
+
+    // ---- Command authorization ----
+
+    [Fact]
+    public async Task RequestCommand_ReadKind_Anonymous_IsForwarded()
+    {
+        var (hub, queue, queued, _) = Build(TestUsers.Anonymous);
+
+        await hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.GetStatus }, queue.Object);
+
+        Assert.Single(queued);
+    }
+
+    [Fact]
+    public async Task RequestCommand_EmergencyStop_Anonymous_ThrowsUnauthenticated_AndQueuesNothing()
+    {
+        var (hub, queue, _, all) = Build(TestUsers.Anonymous);
+
+        var ex = await Assert.ThrowsAsync<HubException>(() =>
+            hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.EmergencyStop }, queue.Object));
+
+        Assert.Equal(HubErrors.Unauthenticated, ex.Message);
+        queue.Verify(q => q.EnqueueAsync(It.IsAny<ApiCommandRequest>()), Times.Never);
+        all.Verify(c => c.CommandRequested(It.IsAny<HubCommandRequest>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RequestCommand_EmergencyStop_Viewer_ThrowsForbidden()
+    {
+        var (hub, queue, queued, _) = Build(TestUsers.Signed("sub-v", "Viewer"));
+
+        var ex = await Assert.ThrowsAsync<HubException>(() =>
+            hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.EmergencyStop }, queue.Object));
+
+        Assert.Equal(HubErrors.Forbidden, ex.Message);
+        Assert.Empty(queued);
+    }
+
+    [Fact]
+    public async Task RequestCommand_EmergencyStop_Technician_IsForwarded()
+    {
+        var (hub, queue, queued, _) = Build(TestUsers.Signed("sub-t", "Technician"));
+
+        await hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.EmergencyStop }, queue.Object);
+
+        Assert.Equal(ApiCommandKind.EmergencyStop, Assert.Single(queued).Command);
+    }
+
+    [Fact]
+    public async Task RequestCommand_DeviceControlKind_Technician_ThrowsForbidden()
+    {
+        var (hub, queue, queued, _) = Build(TestUsers.Signed("sub-t", "Technician"));
+
+        var ex = await Assert.ThrowsAsync<HubException>(() =>
+            hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.SetApplicationMode }, queue.Object));
+
+        Assert.Equal(HubErrors.Forbidden, ex.Message);
+        Assert.Empty(queued);
+    }
+
+    [Fact]
+    public async Task RequestCommand_DeviceControlKind_Researcher_IsForwarded()
+    {
+        var (hub, queue, queued, _) = Build(TestUsers.Signed("sub-r", "Researcher"));
+
+        await hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.SetApplicationMode }, queue.Object);
+
+        Assert.Single(queued);
+    }
+
+    [Fact]
+    public async Task RequestCommand_UserDefined_Technician_ThrowsForbidden()
+    {
+        var (hub, queue, queued, _) = Build(TestUsers.Signed("sub-t", "Technician"));
+
+        await Assert.ThrowsAsync<HubException>(() =>
+            hub.RequestCommand(new HubCommandRequest { Command = ApiCommandKind.UserDefined }, queue.Object));
+
+        Assert.Empty(queued);
     }
 }

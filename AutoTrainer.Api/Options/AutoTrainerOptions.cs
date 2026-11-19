@@ -11,5 +11,7 @@
         public DataOptions? Data { get; set; }
 
         public WebRtcOptions? WebRtc { get; set; }
+
+        public AwsOptions? Aws { get; set; }
     }
 }

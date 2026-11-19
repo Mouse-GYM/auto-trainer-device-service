@@ -56,7 +56,7 @@ public class AutotrainerDeviceNotesTests
     // change?" branch under test is record value equality.
     private static readonly DateTime s_Written = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
 
-    private static NoteDto Note(int id, string body) => new(id, body, null, s_Written, s_Written);
+    private static NoteDto Note(int id, string body) => new(id, body, null, null, s_Written, s_Written);
 
     private static ApiEvent Event(ApiEventKind kind, object? payload) => new()
     {

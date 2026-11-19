@@ -29,7 +29,7 @@ internal static class ClientDisconnect
                     .GetRequiredService<ILoggerFactory>()
                     .CreateLogger("AutoTrainer.Api.Requests")
                     .LogInformation("Request aborted by client: {Method} {Path}{Query}",
-                        request.Method, request.Path, request.QueryString);
+                        request.Method, request.Path, LoggableQuery.From(request));
 
                 return Results.StatusCode(499);
             }

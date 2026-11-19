@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Amazon.SimpleNotificationService;
+using Amazon.SimpleNotificationService.Model;
 using AutoTrainer.Api.ApiTypes;
+using AutoTrainer.Api.Aws;
 using AutoTrainer.Api.CommandQueue;
 using AutoTrainer.Api.Data.Stores;
 using AutoTrainer.Api.Emergency;
@@ -15,36 +17,39 @@ using Xunit;
 
 namespace AutoTrainer.Api.Tests.Emergency;
 
-// The production worker creates its own SNS client, so the test double sits one level up: this subclass
-// overrides the internal virtual publish, which is the only part that talks to AWS.
-internal sealed class TestEmergencyWorker(
-    AutotrainerDevice device, IOptions<MessageQueueOptions> options, bool publishSucceeds)
-    : EmergencyWorker(new Mock<IEmergencyQueue>().Object, device, options,
-        NullLogger<EmergencyWorker>.Instance)
-{
-    public int PublishCount { get; private set; }
-    public string? LastSubject { get; private set; }
-    public string? LastBody { get; private set; }
-
-    internal override Task<bool> PublishToTopicAsync(IAmazonSimpleNotificationService client, string topicArn,
-        string subject, string messageText)
-    {
-        PublishCount++;
-        LastSubject = subject;
-        LastBody = messageText;
-        return Task.FromResult(publishSucceeds);
-    }
-}
-
 public class EmergencyWorkerTests
 {
-    private static IOptions<MessageQueueOptions> Options(bool snsConfigured) =>
-        Microsoft.Extensions.Options.Options.Create(new MessageQueueOptions
-        {
-            SnS = snsConfigured
-                ? new SnSOptions { TopicArn = "arn:test", AccessKeyId = "key-id", AccessKey = "key" }
-                : new SnSOptions()
-        });
+    private static AwsOptions Aws(bool snsConfigured) => new()
+    {
+        Region = "us-east-2",
+        AccessKeyId = "key-id",
+        AccessKey = "key",
+        Sns = new SnsOptions { TopicArn = snsConfigured ? "arn:test" : "" }
+    };
+
+    private static (EmergencyWorker worker, Mock<IAmazonSimpleNotificationService> sns, Mock<IAwsClientFactory> clients)
+        BuildWorker(AutotrainerDevice device, bool snsConfigured, bool publishSucceeds)
+    {
+        var sns = new Mock<IAmazonSimpleNotificationService>();
+        var publish = sns.Setup(s => s.PublishAsync(It.IsAny<PublishRequest>(), It.IsAny<CancellationToken>()));
+
+        if (publishSucceeds)
+            publish.ReturnsAsync(new PublishResponse { MessageId = "m-1" });
+        else
+            publish.ThrowsAsync(new AmazonSimpleNotificationServiceException("publish failed"));
+
+        var clients = new Mock<IAwsClientFactory>();
+        clients.Setup(c => c.GetSnsClient()).Returns(sns.Object);
+
+        var worker = new EmergencyWorker(new Mock<IEmergencyQueue>().Object, device,
+            Microsoft.Extensions.Options.Options.Create(Aws(snsConfigured)), clients.Object,
+            NullLogger<EmergencyWorker>.Instance);
+
+        return (worker, sns, clients);
+    }
+
+    private static void VerifyPublished(Mock<IAmazonSimpleNotificationService> sns, Times times) =>
+        sns.Verify(s => s.PublishAsync(It.IsAny<PublishRequest>(), It.IsAny<CancellationToken>()), times);
 
     private static AutotrainerDevice BuildDevice(IDeviceDataStore store)
     {
@@ -141,14 +146,14 @@ public class EmergencyWorkerTests
             .ReturnsAsync(77);
 
         var device = BuildDevice(store.Object);
-        var worker = new TestEmergencyWorker(device, Options(snsConfigured: true), publishSucceeds: true);
+        var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: true);
         var stop = Event(ApiEventKind.EmergencyStop, new ApiEmergencyStopPayload { Reason = "user-button" });
 
         device.OnApiEvent(stop);                    // queues the insert, which records row id 77
         await worker.HandleEmergencyAsync(stop);    // queues the stamp
         await DrainAsync(device);
 
-        Assert.Equal(1, worker.PublishCount);
+        VerifyPublished(sns, Times.Once());
         store.Verify(s => s.MarkNotificationSentAsync(77, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -161,7 +166,7 @@ public class EmergencyWorkerTests
         using (factory)
         {
             var device = BuildDevice(realStore);
-            var worker = new TestEmergencyWorker(device, Options(snsConfigured: true), publishSucceeds: false);
+            var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: false);
             var stop = Event(ApiEventKind.EmergencyStop, new ApiEmergencyStopPayload { Reason = "user-button" });
 
             await worker.HandleEmergencyAsync(stop);
@@ -178,13 +183,14 @@ public class EmergencyWorkerTests
     {
         var store = new Mock<IDeviceDataStore>();
         var device = BuildDevice(store.Object);
-        var worker = new TestEmergencyWorker(device, Options(snsConfigured: false), publishSucceeds: true);
+        var (worker, sns, clients) = BuildWorker(device, snsConfigured: false, publishSucceeds: true);
 
         await worker.HandleEmergencyAsync(
             Event(ApiEventKind.EmergencyStop, new ApiEmergencyStopPayload { Reason = "user-button" }));
         await DrainAsync(device);
 
-        Assert.Equal(0, worker.PublishCount);
+        VerifyPublished(sns, Times.Never());
+        clients.Verify(c => c.GetSnsClient(), Times.Never);
         store.Verify(s => s.MarkNotificationSentAsync(It.IsAny<int>(), It.IsAny<DateTime>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -198,7 +204,7 @@ public class EmergencyWorkerTests
         using (factory)
         {
             var device = BuildDevice(store);
-            var worker = new TestEmergencyWorker(device, Options(snsConfigured: true), publishSucceeds: true);
+            var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: true);
             var stop = Event(ApiEventKind.EmergencyStop, new ApiEmergencyStopPayload { Reason = "user-button" });
 
             device.OnApiEvent(stop);
@@ -219,7 +225,7 @@ public class EmergencyWorkerTests
         using (factory)
         {
             var device = BuildDevice(store);
-            var worker = new TestEmergencyWorker(device, Options(snsConfigured: true), publishSucceeds: true);
+            var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: true);
             var stop = Event(ApiEventKind.EmergencyStop, new ApiEmergencyStopPayload { Reason = "user-button" });
 
             await worker.HandleEmergencyAsync(stop);   // queues the stamp before any row exists
@@ -246,7 +252,7 @@ public class EmergencyWorkerTests
         using (factory)
         {
             var device = BuildDevice(store);
-            var worker = new TestEmergencyWorker(device, Options(snsConfigured: true), publishSucceeds: true);
+            var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: true);
 
             var live = Event(ApiEventKind.EmergencyStop,
                 new ApiEmergencyStopPayload { Reason = "RpcService" }, index: 9_000);
@@ -302,7 +308,7 @@ public class EmergencyWorkerTests
                     realStore.MarkNotificationSentAsync(id, sent, ct));
 
             var device = BuildDevice(failing.Object);
-            var worker = new TestEmergencyWorker(device, Options(snsConfigured: true), publishSucceeds: true);
+            var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: true);
             var stop = Event(ApiEventKind.EmergencyStop,
                 new ApiEmergencyStopPayload { Reason = "user-button" }, sharedIndex);
 

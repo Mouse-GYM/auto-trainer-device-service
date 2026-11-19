@@ -714,7 +714,7 @@ public class AnimalDataStoreTests : IDisposable
         Assert.Empty(reaches.Items);
         Assert.Equal(0, reaches.TotalCount);
 
-        Assert.Empty((await _store.GetSessionsAsync("ghost", Recent, null, Page)).Items);
+        Assert.Empty((await _store.GetSessionsAsync("ghost", new SessionFilter(Recent), Page)).Items);
         Assert.Empty((await _store.GetTrialsAsync("ghost", SessionA, new TrialFilter(null), default, Page)).Items);
         Assert.Empty((await _store.GetBatchesAsync("ghost", SessionA, Page)).Items);
         Assert.Null(await _store.GetSessionAsync("ghost", SessionA, default, default));
@@ -877,10 +877,10 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplySessionStartedAsync("m", SessionA, At(1), isAnalysisDeferred: true);
         await _store.ApplySessionStartedAsync("m", SessionB, At(2), isAnalysisDeferred: false);
 
-        Assert.Equal(2, await _store.CountSessionsAsync("m", since: null, isAnalysisDeferred: null));
-        Assert.Equal(1, await _store.CountSessionsAsync("m", null, isAnalysisDeferred: true));
-        Assert.Equal(0, await _store.CountSessionsAsync("m", DateTime.UtcNow.AddDays(1), null));   // future window
-        Assert.Equal(0, await _store.CountSessionsAsync("ghost", null, null));                     // no database
+        Assert.Equal(2, await _store.CountSessionsAsync("m", default));
+        Assert.Equal(1, await _store.CountSessionsAsync("m", new SessionFilter(IsAnalysisDeferred: true)));
+        Assert.Equal(0, await _store.CountSessionsAsync("m", new SessionFilter(DateTime.UtcNow.AddDays(1))));   // future window
+        Assert.Equal(0, await _store.CountSessionsAsync("ghost", default));                     // no database
     }
 
     [Fact]
@@ -905,10 +905,10 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialPelletPresented,
             new TrialEventValues(SessionC, 1, null, At(3)));
 
-        var all = await _store.GetSessionsAsync("m", Recent, null, Page);
+        var all = await _store.GetSessionsAsync("m", new SessionFilter(Recent), Page);
         Assert.Equal(3, all.TotalCount);   // includes the null-StartedAt session (window is on CreatedAt)
 
-        var deferred = await _store.GetSessionsAsync("m", Recent, true, Page);
+        var deferred = await _store.GetSessionsAsync("m", new SessionFilter(Recent, IsAnalysisDeferred: true), Page);
         Assert.Equal(SessionA, Assert.Single(deferred.Items).Identifier);
     }
 
@@ -919,12 +919,71 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplySessionStartedAsync("m", SessionB, At(2), isAnalysisDeferred: false);
 
         // No window -> every session for the animal; total is just the session count.
-        var all = await _store.GetSessionsAsync("m", since: null, isAnalysisDeferred: null, Page);
+        var all = await _store.GetSessionsAsync("m", default, Page);
         Assert.Equal(2, all.TotalCount);
 
         // A future window excludes everything, proving `since` is genuinely applied when supplied.
-        var future = await _store.GetSessionsAsync("m", DateTime.UtcNow.AddDays(1), null, Page);
+        var future = await _store.GetSessionsAsync("m", new SessionFilter(DateTime.UtcNow.AddDays(1)), Page);
         Assert.Equal(0, future.TotalCount);
+    }
+
+    private async Task<string[]> SessionIds(SessionFilter filter) =>
+        (await _store.GetSessionsAsync("m", filter, Page)).Items.Select(s => s.Identifier).Order().ToArray();
+
+    [Fact]
+    public async Task GetSessions_TrialFlags_MustAllHoldOnOneTrial()
+    {
+        // SessionA: pellet and animal seen, but on different trials. SessionB: both on trial 1, which also has a
+        // right-hand reach. SessionC: no trials.
+        await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialPelletSeen, new TrialEventValues(SessionA, 1, null, At(1)));
+        await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialAnimalSeen, new TrialEventValues(SessionA, 2, null, At(2)));
+
+        await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialPelletSeen, new TrialEventValues(SessionB, 1, null, At(3)));
+        await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialAnimalSeen, new TrialEventValues(SessionB, 1, null, At(4)));
+        await _store.ReplaceIntertrialResultAsync("m", SessionB, 1, null,
+            Response([], hand: [Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+
+        await _store.ApplySessionStartedAsync("m", SessionC, At(5), isAnalysisDeferred: false);
+
+        Assert.Equal(3, (await SessionIds(default)).Length);
+        Assert.Equal([SessionA, SessionB], await SessionIds(new SessionFilter(RequirePelletSeenTrial: true)));
+        Assert.Equal([SessionB],
+            await SessionIds(new SessionFilter(RequirePelletSeenTrial: true, RequireAnimalSeenTrial: true)));
+        Assert.Equal([SessionB], await SessionIds(new SessionFilter(RequireReachesTrial: true)));
+        Assert.Empty(await SessionIds(new SessionFilter(RequireRightHandSeenTrial: true)));
+        Assert.Equal(1, await _store.CountSessionsAsync("m",
+            new SessionFilter(RequirePelletSeenTrial: true, RequireAnimalSeenTrial: true, RequireReachesTrial: true)));
+    }
+
+    [Fact]
+    public async Task GetSessions_ReachesFlag_IgnoresNonRightHandAndRawReaches()
+    {
+        await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialStarted, new TrialEventValues(SessionA, 1, null, At(1)));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
+            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
+                hand: [Reach(2, ReachEventMethod.LeftHand, ReachEventOutcome.Eaten)]));
+
+        Assert.Equal(0, await _store.CountSessionsAsync("m", new SessionFilter(RequireReachesTrial: true)));
+    }
+
+    [Fact]
+    public async Task GetSessions_FiltersByAnalyzedTrialsAndDuration()
+    {
+        // SessionA: 10s long, 2 analyzed. SessionB: 3s long, 0 analyzed. SessionC: started, never ended.
+        await _store.ApplySessionStartedAsync("m", SessionA, At(0), isAnalysisDeferred: false);
+        await _store.ApplySessionEndedAsync("m", SessionA, At(10), captureTrialCount: 2, analysisTrialCount: 2,
+            failedTrialCount: 0);
+        await _store.ApplySessionStartedAsync("m", SessionB, At(20), isAnalysisDeferred: false);
+        await _store.ApplySessionEndedAsync("m", SessionB, At(23), captureTrialCount: 1, analysisTrialCount: 0,
+            failedTrialCount: 0);
+        await _store.ApplySessionStartedAsync("m", SessionC, At(30), isAnalysisDeferred: false);
+
+        Assert.Equal([SessionA], await SessionIds(new SessionFilter(RequireAnalyzedTrials: true)));
+
+        Assert.Equal([SessionA, SessionB], await SessionIds(new SessionFilter(LongerThanSeconds: 0)));
+        Assert.Equal([SessionA], await SessionIds(new SessionFilter(LongerThanSeconds: 3)));   // strict: 3s is not > 3
+        Assert.Equal([SessionA], await SessionIds(new SessionFilter(LongerThanSeconds: 9.5)));
+        Assert.Empty(await SessionIds(new SessionFilter(LongerThanSeconds: 10)));
     }
 
     [Fact]
