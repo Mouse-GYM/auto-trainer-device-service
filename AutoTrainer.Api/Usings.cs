@@ -11,6 +11,8 @@ global using Microsoft.EntityFrameworkCore;
 global using Microsoft.Extensions.Options;
 global using Microsoft.IdentityModel.Tokens;
 
+global using Cronos;
+
 global using NetMQ;
 global using NetMQ.Sockets;
 

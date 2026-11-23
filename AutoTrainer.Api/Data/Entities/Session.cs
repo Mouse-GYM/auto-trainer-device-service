@@ -17,4 +17,5 @@ public class Session : SoftDeleteEntity
 
     public ICollection<Trial> Trials { get; set; } = [];
     public ICollection<BatchAnalysis> BatchAnalyses { get; set; } = [];
+    public ICollection<AutoClampAttempt> AutoClampAttempts { get; set; } = [];
 }

@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.0.100.7" />
+    <PackageReference Include="Cronos" Version="0.13.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.10" />
     <!--
       Overrides the vulnerable + deprecated SQLitePCLRaw 2.1.11 stack that EF Core 10.0.1 pulls in
@@ -33,6 +34,13 @@
   <ItemGroup>
     <!-- Lets AutoTrainer.Api.Tests exercise internal endpoint handlers and helpers directly. -->
     <InternalsVisibleTo Include="AutoTrainer.Api.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Embedded so a schedule can't change without a rebuild. The Web SDK also treats every .json file as
+         Content, which would publish a loose copy that looks editable and does nothing. -->
+    <Content Remove="Jobs/job-schedules.json" />
+    <EmbeddedResource Include="Jobs/job-schedules.json" LogicalName="AutoTrainer.Api.Jobs.job-schedules.json" />
   </ItemGroup>
 
 </Project>

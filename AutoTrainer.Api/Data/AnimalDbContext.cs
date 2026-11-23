@@ -18,6 +18,7 @@ public class AnimalDbContext : AppDbContext
     public DbSet<OtherReachEvent> OtherReachEvents => Set<OtherReachEvent>();
     public DbSet<ReachStatusTotal> ReachStatusTotals => Set<ReachStatusTotal>();
     public DbSet<ReachStatusDay> ReachStatusDays => Set<ReachStatusDay>();
+    public DbSet<AutoClampAttempt> AutoClampAttempts => Set<AutoClampAttempt>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -95,6 +96,13 @@ public class AnimalDbContext : AppDbContext
 
         modelBuilder.Entity<ReachStatusTotal>().ToTable("ReachStatusTotal");
         modelBuilder.Entity<ReachStatusDay>().ToTable("ReachStatusDay");
+
+        modelBuilder.Entity<AutoClampAttempt>(e =>
+        {
+            e.ToTable("AutoClampAttempt");
+            e.HasOne(x => x.Session).WithMany(s => s.AutoClampAttempts)
+                .HasForeignKey(x => x.SessionId).IsRequired(false);
+        });
 
         base.OnModelCreating(modelBuilder); // applies soft-delete filters last
     }

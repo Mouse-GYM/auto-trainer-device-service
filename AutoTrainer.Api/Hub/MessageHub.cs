@@ -54,7 +54,8 @@ public interface IMessageHub
 
     Task TunnelDeviceChanged(TunnelDevice tunnelDevice);
 
-    Task AnalysisChanged(Analysis analysis);
+    // Qualified because the bare name resolves to the AutoTrainer.Api.Analysis namespace from here.
+    Task AnalysisChanged(Models.Analysis analysis);
 
     Task BehaviorChanged(Behavior behavior);
 

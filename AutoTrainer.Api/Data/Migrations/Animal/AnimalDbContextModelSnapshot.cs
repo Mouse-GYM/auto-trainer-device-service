@@ -57,6 +57,58 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.ToTable("AnimalHistory", (string)null);
                 });
 
+            modelBuilder.Entity("AutoTrainer.Api.Data.Entities.AutoClampAttempt", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DisengagedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("DisengagedIntensity")
+                        .HasColumnType("REAL");
+
+                    b.Property<DateTime?>("EngagedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("EngagedIntensity")
+                        .HasColumnType("REAL");
+
+                    b.Property<double?>("PreDisengageIntensity")
+                        .HasColumnType("REAL");
+
+                    b.Property<DateTime?>("PreDisengagedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("ReleaseToneDuration")
+                        .HasColumnType("REAL");
+
+                    b.Property<double?>("ReleaseToneFrequency")
+                        .HasColumnType("REAL");
+
+                    b.Property<DateTime?>("ReleaseTonePlayedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("SessionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId");
+
+                    b.ToTable("AutoClampAttempt", (string)null);
+                });
+
             modelBuilder.Entity("AutoTrainer.Api.Data.Entities.BatchAnalysis", b =>
                 {
                     b.Property<int>("Id")
@@ -485,6 +537,15 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.ToTable("Trial", (string)null);
                 });
 
+            modelBuilder.Entity("AutoTrainer.Api.Data.Entities.AutoClampAttempt", b =>
+                {
+                    b.HasOne("AutoTrainer.Api.Data.Entities.Session", "Session")
+                        .WithMany("AutoClampAttempts")
+                        .HasForeignKey("SessionId");
+
+                    b.Navigation("Session");
+                });
+
             modelBuilder.Entity("AutoTrainer.Api.Data.Entities.BatchAnalysis", b =>
                 {
                     b.HasOne("AutoTrainer.Api.Data.Entities.Session", "Session")
@@ -581,6 +642,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
 
             modelBuilder.Entity("AutoTrainer.Api.Data.Entities.Session", b =>
                 {
+                    b.Navigation("AutoClampAttempts");
+
                     b.Navigation("BatchAnalyses");
 
                     b.Navigation("Trials");

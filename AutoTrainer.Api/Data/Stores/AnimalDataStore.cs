@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using AutoTrainer.Api.Analysis;
 using AutoTrainer.Api.ApiTypes;
 using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Endpoints;
@@ -15,6 +16,15 @@ public sealed record TrialEventValues(string SessionId, int TrialId, string? Bat
     public string? Error { get; init; }
     public string? Location { get; init; }
     public string? PelletShiftJson { get; init; }
+}
+
+// Every scalar an auto-clamp event can carry. None of the four events carries a session_id: SessionId is the
+// caller's best-fit in-progress session, null when unknown.
+public sealed record AutoClampEventValues(string? SessionId, DateTime When)
+{
+    public double? Intensity { get; init; }
+    public double? Frequency { get; init; }
+    public double? Duration { get; init; }
 }
 
 // Trials-by-session query filters. AnalysisPerformed is defined as: Result present and not capture_only (see
@@ -111,6 +121,11 @@ public interface IAnimalDataStore
     Task ApplyTrialEventAsync(string identifier, ApiEventKind kind, TrialEventValues values,
         CancellationToken ct = default);
 
+    // AutoClampEngaged always opens a new attempt. The other three apply to the session's latest attempt while it is
+    // still open; with none open they start a partial attempt rather than being dropped.
+    Task ApplyAutoClampEventAsync(string identifier, ApiEventKind kind, AutoClampEventValues values,
+        CancellationToken ct = default);
+
     // Writes the trial's whole intertrial analysis: the result row plus its three reach lists. A re-delivery
     // for the same trial replaces the previous result outright (see the implementation for why that delete is
     // hard rather than soft).
@@ -173,6 +188,11 @@ public interface IAnimalDataStore
         bool expandRightHandReaches, CancellationToken ct = default);
 
     Task<PagedResult<BatchAnalysisDto>> GetBatchesAsync(string identifier, string sessionId, PageRequest page,
+        CancellationToken ct = default);
+
+    // Every attempt with EngagedAt in [fromUtc, toUtc), complete or not, and every trial with StartedAt in the same
+    // window, for the head-fixation report.
+    Task<HeadFixationSource> GetHeadFixationSourceAsync(string identifier, DateTime fromUtc, DateTime toUtc,
         CancellationToken ct = default);
 
     Task<AnimalDetailDto?> GetAnimalDetailAsync(string identifier, CancellationToken ct = default);
@@ -421,6 +441,65 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
             default:
                 LogUnhandledTrialEvent(kind);
+                break;
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task ApplyAutoClampEventAsync(string identifier, ApiEventKind kind, AutoClampEventValues values,
+        CancellationToken ct = default)
+    {
+        if (kind is not (ApiEventKind.AutoClampEngaged or ApiEventKind.AutoClampPlayReleaseTone
+            or ApiEventKind.AutoClampPreDisengage or ApiEventKind.AutoClampDisengaged))
+        {
+            LogUnhandledAutoClampEvent(kind);
+            return;
+        }
+
+        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
+            return;
+
+        await using var db = factory.Create(identifier);
+
+        var session = string.IsNullOrWhiteSpace(values.SessionId)
+            ? null
+            : await EnsureSessionAsync(db, values.SessionId, ct);
+
+        var attempt = kind == ApiEventKind.AutoClampEngaged
+            ? null
+            : await FindOpenAutoClampAttemptAsync(db, session, ct);
+
+        if (attempt is null)
+        {
+            if (kind != ApiEventKind.AutoClampEngaged)
+                LogAutoClampEventWithoutOpenAttempt(kind, values.SessionId);
+
+            attempt = new Entities.AutoClampAttempt { Session = session };
+            db.AutoClampAttempts.Add(attempt);
+        }
+
+        switch (kind)
+        {
+            case ApiEventKind.AutoClampEngaged:
+                attempt.EngagedAt = values.When;
+                attempt.EngagedIntensity = values.Intensity;
+                break;
+
+            case ApiEventKind.AutoClampPlayReleaseTone when attempt.ReleaseTonePlayedAt is null:
+                attempt.ReleaseTonePlayedAt = values.When;
+                attempt.ReleaseToneFrequency = values.Frequency;
+                attempt.ReleaseToneDuration = values.Duration;
+                break;
+
+            case ApiEventKind.AutoClampPreDisengage when attempt.PreDisengagedAt is null:
+                attempt.PreDisengagedAt = values.When;
+                attempt.PreDisengageIntensity = values.Intensity;
+                break;
+
+            case ApiEventKind.AutoClampDisengaged:
+                attempt.DisengagedAt = values.When;
+                attempt.DisengagedIntensity = values.Intensity;
                 break;
         }
 
@@ -941,6 +1020,33 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         return new PagedResult<BatchAnalysisDto>(items, page.Page, page.PageSize, total);
     }
 
+    public async Task<HeadFixationSource> GetHeadFixationSourceAsync(string identifier, DateTime fromUtc,
+        DateTime toUtc, CancellationToken ct = default)
+    {
+        if (!CanRead(identifier))
+            return HeadFixationSource.Empty;
+
+        await using var db = factory.Create(identifier);
+
+        // The window comparisons also drop rows with no EngagedAt/StartedAt: partial attempts and unplaceable trials.
+        var attempts = await db.AutoClampAttempts.AsNoTracking()
+            .Where(a => a.EngagedAt >= fromUtc && a.EngagedAt < toUtc)
+            .OrderBy(a => a.EngagedAt).ThenBy(a => a.Id)
+            .Select(a => new ClampAttemptRecord(a.Session != null ? a.Session.Identifier : null, a.EngagedAt!.Value,
+                a.EngagedIntensity, a.ReleaseTonePlayedAt, a.ReleaseToneFrequency, a.ReleaseToneDuration,
+                a.PreDisengagedAt, a.PreDisengageIntensity, a.DisengagedAt, a.DisengagedIntensity))
+            .ToListAsync(ct);
+
+        var trials = await db.Trials.AsNoTracking()
+            .Where(t => t.StartedAt >= fromUtc && t.StartedAt < toUtc)
+            .OrderBy(t => t.StartedAt).ThenBy(t => t.Id)
+            .Select(t => new TrialTimingRecord(t.Session!.Identifier, t.Identifier, t.StartedAt!.Value,
+                t.CaptureEndedAt, t.EndedAt))
+            .ToListAsync(ct);
+
+        return new HeadFixationSource(attempts, trials);
+    }
+
     public async Task<AnimalDetailDto?> GetAnimalDetailAsync(string identifier, CancellationToken ct = default)
     {
         if (!CanRead(identifier))
@@ -1318,6 +1424,24 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         return trial;
     }
 
+    // Only the session's LATEST attempt is a candidate, and only while it is open: an attempt superseded by a second
+    // Engaged stays incomplete, so a later closing event must not reach back and close it. Attempts never span
+    // sessions, so another session's attempt is never a candidate; unknown-session rows form their own group.
+    private static async Task<Entities.AutoClampAttempt?> FindOpenAutoClampAttemptAsync(AnimalDbContext db,
+        Entities.Session? session, CancellationToken ct)
+    {
+        if (session is not null && IsUnsaved(session))
+            return null;
+
+        var inSession = session is null
+            ? db.AutoClampAttempts.Where(a => a.SessionId == null)
+            : db.AutoClampAttempts.Where(a => a.SessionId == session.Id);
+
+        var latest = await inSession.OrderByDescending(a => a.Id).FirstOrDefaultAsync(ct);
+
+        return latest is { DisengagedAt: null } ? latest : null;
+    }
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Rejected invalid animal identifier '{identifier}'.")]
     private partial void LogRejectedIdentifier(string identifier);
 
@@ -1326,4 +1450,10 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "No Trial column mapped for event {kind}; nothing recorded.")]
     private partial void LogUnhandledTrialEvent(ApiEventKind kind);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "No auto-clamp column mapped for event {kind}; nothing recorded.")]
+    private partial void LogUnhandledAutoClampEvent(ApiEventKind kind);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "{kind} arrived with no open auto-clamp attempt in session {sessionId}; recorded as a partial attempt.")]
+    private partial void LogAutoClampEventWithoutOpenAttempt(ApiEventKind kind, string? sessionId);
 }

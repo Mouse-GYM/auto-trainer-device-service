@@ -6,6 +6,7 @@ using AutoTrainer.Api.Endpoints;
 using AutoTrainer.Api.Data.Stores;
 using AutoTrainer.Api.Emergency;
 using AutoTrainer.Api.Hub;
+using AutoTrainer.Api.Jobs;
 using AutoTrainer.Api.MessageQueue;
 using AutoTrainer.Api.Models;
 using AutoTrainer.Api.Options;
@@ -37,6 +38,8 @@ builder.Services.AddSingleton<IAnimalDbContextFactory, AnimalDbContextFactory>()
 builder.Services.AddSingleton<IDeviceDataStore, DeviceDataStore>();
 builder.Services.AddSingleton<IAnimalDataStore, AnimalDataStore>();
 builder.Services.AddSingleton<IAwsClientFactory, AwsClientFactory>();
+// AddAuthentication also registers this, but only as a side effect; the scheduled jobs depend on it directly.
+builder.Services.AddSingleton(TimeProvider.System);
 
 builder.Services.AddHostedService<MessageSubscriptionWorker>();
 builder.Services.AddHostedService<CommandQueueWorker>();
@@ -45,6 +48,7 @@ builder.Services.AddHostedService<ServiceHeartbeatWorker>();
 builder.Services.AddHostedService<DeviceUpdateWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DataWatcherService>());
 builder.Services.AddHostedService<LiveFeedStatusWorker>();
+builder.Services.AddScheduledJobs();
 
 // This is not secure for something other than an internal network, however that is the only deployment condition that we intend to support.
 builder.Services.AddCors(options =>
@@ -82,6 +86,18 @@ SIPSorcery.LogFactory.Set(app.Services.GetRequiredService<ILoggerFactory>());
 
 var storage = app.Services.GetRequiredService<ISqliteStorage>();
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
+
+var jobProblems = ScheduledJobs.Validate(app.Services);
+
+if (jobProblems.Count > 0)
+{
+    foreach (var problem in jobProblems)
+    {
+        startupLogger.ScheduledJobConfigurationInvalid(problem);
+    }
+
+    return 1;
+}
 
 if (!storage.EnsureDirectories(out var storageError))
 {
@@ -140,6 +156,7 @@ app.MapIntertrialResultEndpoints();
 app.MapSessionEndpoints();
 app.MapAnimalEndpoints();
 app.MapLiveFeedEndpoints();
+app.MapReportEndpoints();
 
 app.MapHub<MessageHub>(MessageHub.Route, options => options.CloseOnAuthenticationExpiration = true);
 
@@ -168,4 +185,7 @@ internal static partial class ProgramLog
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Cognito user pool {poolId} is not in the configured AWS region {region}; every sign-in token will be rejected")]
     public static partial void CognitoPoolRegionMismatch(this ILogger logger, string poolId, string region);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Invalid scheduled job configuration: {problem}")]
+    public static partial void ScheduledJobConfigurationInvalid(this ILogger logger, string problem);
 }

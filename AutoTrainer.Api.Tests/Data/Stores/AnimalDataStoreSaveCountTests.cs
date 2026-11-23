@@ -170,6 +170,22 @@ public class AnimalDataStoreSaveCountTests : IDisposable
         Assert.Equal(1, _factory.Counter.Count);
     }
 
+    [Fact]
+    public async Task AutoClampEvent_CreatingSessionAndAttempt_SavesOnce()
+    {
+        await _store.EnsureAnimalDatabaseAsync("m");
+        _factory.Counter.Reset();
+
+        await _store.ApplyAutoClampEventAsync("m", ApiEventKind.AutoClampEngaged,
+            new AutoClampEventValues(SessionA, DateTime.UtcNow) { Intensity = 100 });
+
+        Assert.Equal(1, _factory.Counter.Count);
+
+        await using var db = _factory.Create("m");
+        var session = Assert.Single(db.Sessions.ToList());
+        Assert.Equal(session.Id, Assert.Single(db.AutoClampAttempts.ToList()).SessionId);
+    }
+
     public void Dispose()
     {
         _deviceFactory.Dispose();

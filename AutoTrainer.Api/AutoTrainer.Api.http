@@ -18,3 +18,8 @@ GET {{AutoTrainer.Api_HostAddress}}/livefeeds/cage
 Accept: application/json
 
 ###
+
+GET {{AutoTrainer.Api_HostAddress}}/reports/head-fixation?start=2026-11-04&end=2026-11-04&animal=all
+Accept: application/json
+
+###

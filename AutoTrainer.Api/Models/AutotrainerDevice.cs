@@ -67,6 +67,15 @@ public partial class AutotrainerDevice
     private DateOnly? _lastDayPathDay;
     private DateOnly? _lastDayStartedDay;
 
+    // Best-fit in-progress session for the auto-clamp events, which carry no session_id. Fields rather than properties:
+    // GET /device serializes this object.
+    private string? _currentSessionId;
+
+    // While false, a status snapshot's project.session_id seeds _currentSessionId. Session events set it; a resync
+    // (OnHeartbeat) clears it. Snapshots are otherwise ignored because project.session_id keeps an ended session's id,
+    // and a GetStatus snapshot can be older than a SessionStarted already applied.
+    private bool _sessionLifecycleSeen;
+
     // The device's current day: the newer of the most recent systemStatus DayPath day and DayStarted day. Null
     // until either is seen. Drives day*CountChanged attribution and the /animal/reachstatus day portion.
     public DateOnly? CurrentDeviceDay =>
@@ -228,6 +237,8 @@ public partial class AutotrainerDevice
 
             if (shouldRequestConfig)
             {
+                _sessionLifecycleSeen = false;
+
                 LogConfigurationOutOfDate();
 
                 await _commandQueue.EnqueueAsync(new ApiCommandRequest(ApiCommandKind.GetConfiguration));
@@ -355,14 +366,20 @@ public partial class AutotrainerDevice
                 case ApiEventKind.SessionStarted:
                     {
                         if (payload is ApiSessionStartedPayload ctx)
+                        {
+                            TrackSessionStarted(ctx.SessionId);
+
                             await PersistToAnimalAsync(apiEvent.Kind, id => _animalStore.ApplySessionStartedAsync(
                                 id, ctx.SessionId, ToUtc(apiEvent.When), ctx.IsAnalysisDeferred));
+                        }
                         break;
                     }
                 case ApiEventKind.SessionEnded:
                     {
                         if (payload is ApiSessionEndedPayload ctx)
                         {
+                            TrackSessionEnded(ctx.SessionId);
+
                             var id = Animal?.Identifier;
                             if (string.IsNullOrWhiteSpace(id))
                             {
@@ -537,6 +554,32 @@ public partial class AutotrainerDevice
                             Behavior.IsAutoClampEnabled = ctx.IsEnabled;
                             await _hubContext.Clients.All.BehaviorChanged(Behavior);
                         }
+                        break;
+                    }
+                // Recorded even with a missing or malformed payload: the timestamp is the point of these events, and
+                // FindTrials.py reads nothing else from them.
+                case ApiEventKind.AutoClampEngaged:
+                case ApiEventKind.AutoClampPreDisengage:
+                case ApiEventKind.AutoClampDisengaged:
+                    {
+                        var values = new AutoClampEventValues(_currentSessionId, ToUtc(apiEvent.When))
+                        {
+                            Intensity = (payload as ApiIntensityPayload)?.Intensity
+                        };
+                        await PersistToAnimalAsync(apiEvent.Kind, id =>
+                            _animalStore.ApplyAutoClampEventAsync(id, apiEvent.Kind, values));
+                        break;
+                    }
+                case ApiEventKind.AutoClampPlayReleaseTone:
+                    {
+                        var tone = payload as ApiReleaseTonePayload;
+                        var values = new AutoClampEventValues(_currentSessionId, ToUtc(apiEvent.When))
+                        {
+                            Frequency = tone?.Frequency,
+                            Duration = tone?.Duration
+                        };
+                        await PersistToAnimalAsync(apiEvent.Kind, id =>
+                            _animalStore.ApplyAutoClampEventAsync(id, apiEvent.Kind, values));
                         break;
                     }
                 case ApiEventKind.HeadFixationForceDetectorChanged:
@@ -1058,6 +1101,20 @@ public partial class AutotrainerDevice
         }
     }
 
+    private void TrackSessionStarted(string sessionId)
+    {
+        _sessionLifecycleSeen = true;
+        _currentSessionId = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId;
+    }
+
+    private void TrackSessionEnded(string sessionId)
+    {
+        _sessionLifecycleSeen = true;
+
+        if (sessionId == _currentSessionId)
+            _currentSessionId = null;
+    }
+
     // Uses the status's own animal rather than the Animal property: OnSystemStatusChanged has just set the
     // selection from this very message, so the payload is the unambiguous source.
     private async Task PersistReachStatusAsync(ApiSystemStatus status)
@@ -1292,6 +1349,9 @@ public partial class AutotrainerDevice
         var dayPathDay = DayPath.TryGetDay(status.Project.DayPath);
         if (dayPathDay is not null)
             _lastDayPathDay = dayPathDay;
+
+        if (!_sessionLifecycleSeen && !string.IsNullOrWhiteSpace(status.Project.SessionId))
+            _currentSessionId = status.Project.SessionId;
 
         // Refresh the running 5-day total before the animal is broadcast (in OnAnimalChanged) so ReachStatus5Day
         // rides along fresh. A change to the DayPath day rolls the window here.
