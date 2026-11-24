@@ -13,6 +13,7 @@ public class DeviceDbContext : AppDbContext
     public DbSet<Animal> Animals => Set<Animal>();
     public DbSet<SystemNote> SystemNotes => Set<SystemNote>();
     public DbSet<BehaviorNote> BehaviorNotes => Set<BehaviorNote>();
+    public DbSet<EventLoadRun> EventLoadRuns => Set<EventLoadRun>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -26,14 +27,19 @@ public class DeviceDbContext : AppDbContext
             e.HasIndex(x => x.OccurredAt);   // time-ordered reads
         });
 
-        // These history tables grow without bound on a long-running device. The bare (time) index serves the
-        // unfiltered read; the composite (kind, time) serves the kind-filtered one, which it cannot.
-        // EventIndex is deliberately unindexed -- the notification stamp updates by primary key, so nothing
-        // queries by it.
-        modelBuilder.Entity<AlarmHistory>().HasIndex(x => x.CreatedAt);
-        modelBuilder.Entity<AlarmHistory>().HasIndex(x => new { x.AlarmId, x.CreatedAt });
-        modelBuilder.Entity<DetectorHistory>().HasIndex(x => x.CreatedAt);
-        modelBuilder.Entity<DetectorHistory>().HasIndex(x => new { x.DetectorId, x.CreatedAt });
+        // These history tables grow without bound on a long-running device. The (event time, index) index serves
+        // the identity check and the unfiltered read; the composite (kind, event time) serves the kind-filtered
+        // read, which the first cannot.
+        modelBuilder.Entity<AlarmHistory>().HasIndex(x => new { x.OccurredAt, x.EventIndex });
+        modelBuilder.Entity<AlarmHistory>().HasIndex(x => new { x.AlarmId, x.OccurredAt });
+        modelBuilder.Entity<DetectorHistory>().HasIndex(x => new { x.OccurredAt, x.EventIndex });
+        modelBuilder.Entity<DetectorHistory>().HasIndex(x => new { x.DetectorId, x.OccurredAt });
+
+        modelBuilder.Entity<EventLoadRun>(e =>
+        {
+            e.ToTable("EventLoadRun");
+            e.HasIndex(x => x.StartedAt);
+        });
 
         modelBuilder.Entity<Animal>(e =>
         {

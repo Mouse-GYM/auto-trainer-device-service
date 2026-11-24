@@ -23,9 +23,8 @@ public class AutotrainerDeviceEmergencyEventTests
 
         var deviceStore = new Mock<IDeviceDataStore>();
 
-        var device = new AutotrainerDevice(
-            new Mock<ICommandTaskQueue>().Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
-            deviceStore.Object, new Mock<IAnimalDataStore>().Object);
+        var device = TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object, deviceStore.Object,
+            new Mock<IAnimalDataStore>().Object);
 
         return (device, clients, deviceStore);
     }
@@ -170,5 +169,47 @@ public class AutotrainerDeviceEmergencyEventTests
 
         store.Verify(s => s.AddEmergencyStopAsync(It.IsAny<ApiEmergencyStopPayload>(), It.IsAny<DateTime>(),
             It.IsAny<long>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+}
+
+public class AutotrainerDeviceEmergencyLoadedRowTests
+{
+    // A load wrote the emergency first, with no stamp. The notification for the live copy then went out before the
+    // live copy was handled: its stamp is parked, and the live write must still record it on the loaded row.
+    [Fact]
+    public async Task ParkedStamp_IsRecordedOnARowALoadAlreadyWrote()
+    {
+        var (factory, store) = TestDeviceStore.CreateMigrated();
+        using (factory)
+        {
+            var clients = new Mock<IMessageHub>();
+            var hub = new Mock<IHubContext<MessageHub, IMessageHub>>();
+            var hubClients = new Mock<IHubClients<IMessageHub>>();
+            hubClients.Setup(c => c.All).Returns(clients.Object);
+            hub.Setup(h => h.Clients).Returns(hubClients.Object);
+            var device = TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object, store,
+                new Mock<IAnimalDataStore>().Object);
+
+            const double when = 1_770_000_000.123456;
+            const ulong index = 31337;
+            var payload = new ApiEmergencyStopPayload { Reason = "user-button" };
+            var apiEvent = new ApiEvent
+            {
+                Kind = ApiEventKind.EmergencyStop, When = when, Index = index,
+                Context = JsonSerializer.SerializeToElement(payload, JsonDefaults.CamelCase)
+            };
+
+            await store.AddEmergencyStopAsync(payload, AutoTrainer.Api.Data.EventTime.FromEpoch(when), (long)index);
+
+            var sent = new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc);
+            device.OnNotificationSent(apiEvent, sent);
+            device.OnApiEvent(apiEvent);
+            while (device.UpdateReader.TryRead(out var action))
+                await action();
+
+            using var db = factory.CreateDbContext();
+            var row = Assert.Single(db.EmergencyStopHistory.ToList());
+            Assert.Equal(sent, row.NotificationSentAt);
+        }
     }
 }

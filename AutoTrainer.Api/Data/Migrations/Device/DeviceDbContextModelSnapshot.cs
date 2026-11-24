@@ -32,6 +32,9 @@ namespace AutoTrainer.Api.Data.Migrations.Device
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("INTEGER");
 
@@ -44,14 +47,17 @@ namespace AutoTrainer.Api.Data.Migrations.Device
                     b.Property<bool>("IsStopCondition")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CreatedAt");
+                    b.HasIndex("AlarmId", "OccurredAt");
 
-                    b.HasIndex("AlarmId", "CreatedAt");
+                    b.HasIndex("OccurredAt", "EventIndex");
 
                     b.ToTable("AlarmHistory", (string)null);
                 });
@@ -74,6 +80,12 @@ namespace AutoTrainer.Api.Data.Migrations.Device
 
                     b.Property<string>("Name")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("NameEventIndex")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("NameOccurredAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("TrainerNotes")
@@ -141,20 +153,26 @@ namespace AutoTrainer.Api.Data.Migrations.Device
                     b.Property<int>("DetectorId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CreatedAt");
+                    b.HasIndex("DetectorId", "OccurredAt");
 
-                    b.HasIndex("DetectorId", "CreatedAt");
+                    b.HasIndex("OccurredAt", "EventIndex");
 
                     b.ToTable("DetectorHistory", (string)null);
                 });
@@ -204,6 +222,63 @@ namespace AutoTrainer.Api.Data.Migrations.Device
                     b.HasIndex("OccurredAt");
 
                     b.ToTable("EmergencyStopHistory", (string)null);
+                });
+
+            modelBuilder.Entity("AutoTrainer.Api.Data.Entities.EventLoadRun", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Caller")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Conflicts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("EndedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Failed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Message")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Problems")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Recorded")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Skipped")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StartedAt");
+
+                    b.ToTable("EventLoadRun", (string)null);
                 });
 
             modelBuilder.Entity("AutoTrainer.Api.Data.Entities.SystemConfiguration", b =>

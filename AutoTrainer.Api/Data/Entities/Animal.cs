@@ -8,4 +8,8 @@ public class Animal : SoftDeleteEntity
     public string Identifier { get; set; } = "";
     public string Name { get; set; } = "";
     public string TrainerNotes { get; set; } = "";
+
+    // The animal-history row Name was taken from; Name only changes for a later row.
+    public DateTime? NameOccurredAt { get; set; }
+    public long? NameEventIndex { get; set; }
 }

@@ -47,17 +47,23 @@ public interface IDeviceDataStore
     Task<NoteWriteResult> EditSystemNoteAsync(int noteId, string body, NoteActor actor, CancellationToken ct = default);
     Task<NoteWriteResult> DeleteSystemNoteAsync(int noteId, NoteActor actor, CancellationToken ct = default);
 
-    Task AddAlarmHistoryAsync(ApiAlarmStatus status, CancellationToken ct = default);
-    Task AddDetectorHistoryAsync(ApiDetectorStatus status, CancellationToken ct = default);
+    // Record one alarm/detector event, once per event identity. A repeat with different content is a conflict.
+    Task<WriteResult> AddAlarmHistoryAsync(ApiAlarmStatus status, EventIdentity evt, CancellationToken ct = default);
+    Task<WriteResult> AddDetectorHistoryAsync(ApiDetectorStatus status, EventIdentity evt,
+        CancellationToken ct = default);
 
-    // One row per emergency event. Both return the primary key of the row just inserted -- the notification
-    // rendezvous stamps by that id, never by a query. notificationSentAt is non-null only when the
-    // notification for this event was already published before the insert ran, in which case the row is
+    // One row per emergency event, identified by (occurredAt, eventIndex). Both return the primary key of the row
+    // -- the notification rendezvous stamps by that id, never by a query. notificationSentAt is non-null only when
+    // the notification for this event was already published before the write ran, in which case the row is
     // written already-stamped rather than updated afterwards.
-    Task<int> AddEmergencyStopAsync(ApiEmergencyStopPayload payload, DateTime occurredAt, long eventIndex,
-        DateTime? notificationSentAt = null, CancellationToken ct = default);
-    Task<int> AddEmergencyResumeAsync(ApiEmergencyResumePayload payload, DateTime occurredAt, long eventIndex,
-        DateTime? notificationSentAt = null, CancellationToken ct = default);
+    //
+    // A repeat of an event already stored returns that row's id, fills its NotificationSentAt from a supplied
+    // stamp when the row has none (an existing stamp is never replaced), and reports a conflict when the reason
+    // or alarms differ. The same identity stored as the other kind is a conflict with a null id; nothing changes.
+    Task<(int? Id, string? Conflict)> AddEmergencyStopAsync(ApiEmergencyStopPayload payload, DateTime occurredAt,
+        long eventIndex, DateTime? notificationSentAt = null, CancellationToken ct = default);
+    Task<(int? Id, string? Conflict)> AddEmergencyResumeAsync(ApiEmergencyResumePayload payload,
+        DateTime occurredAt, long eventIndex, DateTime? notificationSentAt = null, CancellationToken ct = default);
 
     // Stamps one specific row, identified by the primary key returned from the insert. Returns false when
     // the row does not exist or is already stamped. Never throws for a miss.
@@ -90,9 +96,15 @@ public interface IDeviceDataStore
     // first created). No-op if it is already registered; does not touch the name.
     Task RegisterAnimalAsync(string identifier, CancellationToken ct = default);
 
-    // Set the registry name for an animal (from .animalSelected/.animalUpdated). Creates the row if missing,
-    // and only writes when the name actually changes.
-    Task SetAnimalNameAsync(string identifier, string name, CancellationToken ct = default);
+    // Takes the name from the animal's latest history row (`evt` is that row's identity); writes only for a row
+    // later than the one the current name came from. Creates the registry row if missing; a soft-deleted
+    // registry row is left alone.
+    Task SetAnimalNameAsync(string identifier, string name, EventIdentity evt, CancellationToken ct = default);
+
+    Task AddEventLoadRunAsync(Entities.EventLoadRun run, CancellationToken ct = default);
+
+    // The newest persisted GetConfiguration response, or null when none is stored.
+    Task<ApiSystemConfiguration?> GetLatestSystemConfigurationAsync(CancellationToken ct = default);
 
     // One animal's behavior-note log. Null when the animal has no registry row, which the endpoint reports as
     // 404 -- distinct from a registered animal with an empty log, which is an empty page.
@@ -120,6 +132,23 @@ public partial class DeviceDataStore(
     ILogger<DeviceDataStore> logger) : IDeviceDataStore
 {
     private readonly ILogger<DeviceDataStore> _logger = logger;
+
+    // A historical load and live ingestion write in the same process. Each history write's identity check and
+    // insert (and each registry-name provenance check and update) must not interleave with another such write.
+    private readonly SemaphoreSlim _historyGate = new(1, 1);
+
+    private async Task<T> GatedAsync<T>(Func<Task<T>> write, CancellationToken ct)
+    {
+        await _historyGate.WaitAsync(ct);
+        try
+        {
+            return await write();
+        }
+        finally
+        {
+            _historyGate.Release();
+        }
+    }
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -253,9 +282,26 @@ public partial class DeviceDataStore(
         return new NoteWriteResult(NoteWriteOutcome.Ok, null);
     }
 
-    public async Task AddAlarmHistoryAsync(ApiAlarmStatus status, CancellationToken ct = default)
+    public Task<WriteResult> AddAlarmHistoryAsync(ApiAlarmStatus status, EventIdentity evt,
+        CancellationToken ct = default) => GatedAsync(async () =>
     {
         await using var db = await factory.CreateDbContextAsync(ct);
+
+        var existing = await db.AlarmHistory.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(a => a.OccurredAt == evt.OccurredAt && a.EventIndex == evt.EventIndex, ct);
+
+        if (existing is not null)
+        {
+            var conflicts = new List<string>();
+            Conflicts.Compare(conflicts, "AlarmHistory", evt, nameof(existing.AlarmId), existing.AlarmId, status.AlarmId);
+            Conflicts.Compare(conflicts, "AlarmHistory", evt, nameof(existing.IsActive), existing.IsActive, status.IsActive);
+            Conflicts.Compare(conflicts, "AlarmHistory", evt, nameof(existing.IsEnabled), existing.IsEnabled, status.IsEnabled);
+            Conflicts.Compare(conflicts, "AlarmHistory", evt, nameof(existing.IsAutoResumeEnabled),
+                existing.IsAutoResumeEnabled, status.IsAutoResumeEnabled);
+            Conflicts.Compare(conflicts, "AlarmHistory", evt, nameof(existing.IsStopCondition),
+                existing.IsStopCondition, status.IsStopCondition);
+            return WriteResult.From(conflicts);
+        }
 
         db.AlarmHistory.Add(new Entities.AlarmHistory
         {
@@ -263,37 +309,55 @@ public partial class DeviceDataStore(
             IsActive = status.IsActive,
             IsEnabled = status.IsEnabled,
             IsAutoResumeEnabled = status.IsAutoResumeEnabled,
-            IsStopCondition = status.IsStopCondition
+            IsStopCondition = status.IsStopCondition,
+            OccurredAt = evt.OccurredAt,
+            EventIndex = evt.EventIndex
         });
 
         await db.SaveChangesAsync(ct);
-    }
+        return WriteResult.Ok;
+    }, ct);
 
-    public async Task AddDetectorHistoryAsync(ApiDetectorStatus status, CancellationToken ct = default)
+    public Task<WriteResult> AddDetectorHistoryAsync(ApiDetectorStatus status, EventIdentity evt,
+        CancellationToken ct = default) => GatedAsync(async () =>
     {
         await using var db = await factory.CreateDbContextAsync(ct);
+
+        var existing = await db.DetectorHistory.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(d => d.OccurredAt == evt.OccurredAt && d.EventIndex == evt.EventIndex, ct);
+
+        if (existing is not null)
+        {
+            var conflicts = new List<string>();
+            Conflicts.Compare(conflicts, "DetectorHistory", evt, nameof(existing.DetectorId),
+                existing.DetectorId, status.DetectorId);
+            Conflicts.Compare(conflicts, "DetectorHistory", evt, nameof(existing.IsActive), existing.IsActive, status.IsActive);
+            Conflicts.Compare(conflicts, "DetectorHistory", evt, nameof(existing.IsEnabled), existing.IsEnabled, status.IsEnabled);
+            return WriteResult.From(conflicts);
+        }
 
         db.DetectorHistory.Add(new Entities.DetectorHistory
         {
             DetectorId = status.DetectorId,
             IsActive = status.IsActive,
-            IsEnabled = status.IsEnabled
+            IsEnabled = status.IsEnabled,
+            OccurredAt = evt.OccurredAt,
+            EventIndex = evt.EventIndex
         });
 
         await db.SaveChangesAsync(ct);
-    }
+        return WriteResult.Ok;
+    }, ct);
 
-    public async Task<int> AddEmergencyStopAsync(ApiEmergencyStopPayload payload, DateTime occurredAt,
-        long eventIndex, DateTime? notificationSentAt = null, CancellationToken ct = default)
+    public Task<(int? Id, string? Conflict)> AddEmergencyStopAsync(ApiEmergencyStopPayload payload,
+        DateTime occurredAt, long eventIndex, DateTime? notificationSentAt = null, CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
-
         var reasonId = EmergencyStopReasons.From(payload.ReasonCode, payload.Reason);
 
         if (reasonId == ApiEmergencyStopReason.Unknown)
             LogUnknownEmergencyReason(ApiEventKind.EmergencyStop, payload.Reason);
 
-        var entity = new Entities.EmergencyStopHistory
+        return AddEmergencyAsync(new Entities.EmergencyStopHistory
         {
             Kind = ApiEventKind.EmergencyStop,
             OccurredAt = occurredAt,
@@ -304,25 +368,18 @@ public partial class DeviceDataStore(
             // JsonStringEnumConverter is ever added to JsonDefaults.CamelCase.
             ActiveAlarms = JsonSerializer.Serialize(payload.ActiveAlarms.Select(a => (int)a)),
             NotificationSentAt = notificationSentAt
-        };
-
-        db.EmergencyStopHistory.Add(entity);
-        await db.SaveChangesAsync(ct);
-
-        return entity.Id;
+        }, ct);
     }
 
-    public async Task<int> AddEmergencyResumeAsync(ApiEmergencyResumePayload payload, DateTime occurredAt,
-        long eventIndex, DateTime? notificationSentAt = null, CancellationToken ct = default)
+    public Task<(int? Id, string? Conflict)> AddEmergencyResumeAsync(ApiEmergencyResumePayload payload,
+        DateTime occurredAt, long eventIndex, DateTime? notificationSentAt = null, CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
-
         var reasonId = EmergencyResumeReasons.From(payload.ReasonCode, payload.Reason);
 
         if (reasonId == ApiEmergencyResumeReason.Unknown)
             LogUnknownEmergencyReason(ApiEventKind.EmergencyResume, payload.Reason);
 
-        var entity = new Entities.EmergencyStopHistory
+        return AddEmergencyAsync(new Entities.EmergencyStopHistory
         {
             Kind = ApiEventKind.EmergencyResume,
             OccurredAt = occurredAt,
@@ -331,13 +388,51 @@ public partial class DeviceDataStore(
             ReasonText = payload.Reason,
             ActiveAlarms = null,   // the resume payload has no such field; null distinguishes it from "[]"
             NotificationSentAt = notificationSentAt
-        };
-
-        db.EmergencyStopHistory.Add(entity);
-        await db.SaveChangesAsync(ct);
-
-        return entity.Id;
+        }, ct);
     }
+
+    // Stop and resume rows share the table, so Kind is content, not identity. NotificationSentAt is rendezvous
+    // state, not content: a live copy whose notification went out after a load already wrote the row still
+    // records its stamp, but an existing stamp is never replaced.
+    private Task<(int? Id, string? Conflict)> AddEmergencyAsync(Entities.EmergencyStopHistory incoming,
+        CancellationToken ct) => GatedAsync<(int?, string?)>(async () =>
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+
+        var existing = await db.EmergencyStopHistory.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(r => r.OccurredAt == incoming.OccurredAt && r.EventIndex == incoming.EventIndex, ct);
+
+        if (existing is null)
+        {
+            db.EmergencyStopHistory.Add(incoming);
+            await db.SaveChangesAsync(ct);
+            return (incoming.Id, null);
+        }
+
+        var evt = new EventIdentity(incoming.OccurredAt, incoming.EventIndex);
+        var conflicts = new List<string>();
+
+        Conflicts.Compare(conflicts, "EmergencyStopHistory", evt, nameof(existing.Kind), existing.Kind, incoming.Kind);
+        if (conflicts.Count > 0)
+            return (null, conflicts[0]);
+
+        Conflicts.Compare(conflicts, "EmergencyStopHistory", evt, nameof(existing.StopReasonId),
+            existing.StopReasonId, incoming.StopReasonId);
+        Conflicts.Compare(conflicts, "EmergencyStopHistory", evt, nameof(existing.ResumeReasonId),
+            existing.ResumeReasonId, incoming.ResumeReasonId);
+        Conflicts.Compare(conflicts, "EmergencyStopHistory", evt, nameof(existing.ReasonText),
+            existing.ReasonText, incoming.ReasonText);
+        Conflicts.Compare(conflicts, "EmergencyStopHistory", evt, nameof(existing.ActiveAlarms),
+            existing.ActiveAlarms, incoming.ActiveAlarms);
+
+        if (incoming.NotificationSentAt is { } sentAt && existing.NotificationSentAt is null)
+        {
+            existing.NotificationSentAt = sentAt;
+            await db.SaveChangesAsync(ct);
+        }
+
+        return (existing.Id, WriteResult.From(conflicts).Conflict);
+    }, ct);
 
     public async Task<bool> MarkNotificationSentAsync(int id, DateTime sentAt, CancellationToken ct = default)
     {
@@ -363,7 +458,7 @@ public partial class DeviceDataStore(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
-        var q = db.AlarmHistory.AsNoTracking().Where(a => a.CreatedAt >= since);
+        var q = db.AlarmHistory.AsNoTracking().Where(a => a.OccurredAt >= since);
         if (alarmIds.Length > 0)
             q = q.Where(a => alarmIds.Contains(a.AlarmId));   // filter on the canonical AlarmId
 
@@ -373,9 +468,9 @@ public partial class DeviceDataStore(
         var total = await q.CountAsync(ct);
 
         var items = await q
-            .OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
+            .OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.EventIndex).ThenByDescending(a => a.Id)
             .Skip(page.Skip).Take(page.PageSize)
-            .Select(a => new AlarmDto(a.Id, a.CreatedAt, a.AlarmId, a.IsActive, a.IsEnabled,
+            .Select(a => new AlarmDto(a.Id, a.OccurredAt, a.AlarmId, a.IsActive, a.IsEnabled,
                 a.IsAutoResumeEnabled, a.IsStopCondition))
             .ToListAsync(ct);
 
@@ -387,7 +482,7 @@ public partial class DeviceDataStore(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
-        var q = db.DetectorHistory.AsNoTracking().Where(d => d.CreatedAt >= since);
+        var q = db.DetectorHistory.AsNoTracking().Where(d => d.OccurredAt >= since);
         if (detectorIds.Length > 0)
             q = q.Where(d => detectorIds.Contains(d.DetectorId));
 
@@ -397,9 +492,9 @@ public partial class DeviceDataStore(
         var total = await q.CountAsync(ct);
 
         var items = await q
-            .OrderByDescending(d => d.CreatedAt).ThenByDescending(d => d.Id)
+            .OrderByDescending(d => d.OccurredAt).ThenByDescending(d => d.EventIndex).ThenByDescending(d => d.Id)
             .Skip(page.Skip).Take(page.PageSize)
-            .Select(d => new DetectorDto(d.Id, d.CreatedAt, d.DetectorId, d.IsActive, d.IsEnabled))
+            .Select(d => new DetectorDto(d.Id, d.OccurredAt, d.DetectorId, d.IsActive, d.IsEnabled))
             .ToListAsync(ct);
 
         return new PagedResult<DetectorDto>(items, page.Page, page.PageSize, total);
@@ -428,7 +523,7 @@ public partial class DeviceDataStore(
         // ActiveAlarms is stored as JSON, which cannot be deserialized inside the query, so the rows are
         // projected to their columns first and turned into DTOs in memory.
         var rows = await q
-            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.Id)
+            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
             .Skip(page.Skip).Take(page.PageSize)
             .Select(r => new
             {
@@ -496,20 +591,68 @@ public partial class DeviceDataStore(
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task SetAnimalNameAsync(string identifier, string name, CancellationToken ct = default)
+    public Task SetAnimalNameAsync(string identifier, string name, EventIdentity evt,
+        CancellationToken ct = default) => GatedAsync(async () =>
     {
         await using var db = await factory.CreateDbContextAsync(ct);
 
-        var animal = await db.Animals.FirstOrDefaultAsync(a => a.Identifier == identifier, ct);
+        // IgnoreQueryFilters: a removed animal stays removed, and inserting a second row would trip the unique
+        // Identifier index, which counts tombstones.
+        var animal = await db.Animals.IgnoreQueryFilters().FirstOrDefaultAsync(a => a.Identifier == identifier, ct);
 
         if (animal is null)
-            db.Animals.Add(new Entities.Animal { Identifier = identifier, Name = name });
-        else if (animal.Name != name)
-            animal.Name = name;
+        {
+            db.Animals.Add(new Entities.Animal
+            {
+                Identifier = identifier, Name = name, NameOccurredAt = evt.OccurredAt, NameEventIndex = evt.EventIndex
+            });
+        }
+        else if (animal.DeletedAt is not null)
+        {
+            return true;
+        }
         else
-            return;   // already correct; nothing to write
+        {
+            var isLater = animal.NameOccurredAt is not { } t || animal.NameEventIndex is not { } i
+                || evt.OccurredAt > t || (evt.OccurredAt == t && evt.EventIndex > i);
+            if (!isLater)
+                return true;
+
+            if (animal.Name != name)
+                animal.Name = name;
+            animal.NameOccurredAt = evt.OccurredAt;
+            animal.NameEventIndex = evt.EventIndex;
+        }
 
         await db.SaveChangesAsync(ct);
+        return true;
+    }, ct);
+
+    public async Task AddEventLoadRunAsync(Entities.EventLoadRun run, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        db.EventLoadRuns.Add(run);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<ApiSystemConfiguration?> GetLatestSystemConfigurationAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+
+        var row = await db.SystemConfigurations.AsNoTracking().OrderByDescending(c => c.Id).FirstOrDefaultAsync(ct);
+
+        return row is null
+            ? null
+            : new ApiSystemConfiguration
+            {
+                ApplicationVersion = row.ApplicationVersion,
+                DeviceId = row.DeviceId,
+                ConfigurationLocation = row.ConfigurationLocation,
+                DataLocation = row.DataLocation,
+                AnimalLocation = row.AnimalLocation,
+                LogLocation = row.LogLocation,
+                InferenceModel = row.InferenceModel
+            };
     }
 
     public async Task<PagedResult<NoteDto>?> GetBehaviorNotesAsync(string identifier, SortRequest sort,

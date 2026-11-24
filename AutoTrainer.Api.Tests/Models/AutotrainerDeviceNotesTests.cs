@@ -36,9 +36,7 @@ public class AutotrainerDeviceNotesTests
         deviceStore.Setup(s => s.GetLatestSystemNoteAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync((NoteDto?)null);
 
-        var device = new AutotrainerDevice(
-            queue.Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
-            deviceStore.Object, animalStore.Object);
+        var device = TestDevices.Create(queue.Object, hub.Object, deviceStore.Object, animalStore.Object);
 
         return (device, queue, clients, deviceStore, animalStore);
     }

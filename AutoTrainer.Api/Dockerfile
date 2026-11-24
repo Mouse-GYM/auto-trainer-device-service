@@ -28,7 +28,9 @@ RUN dotnet publish "./AutoTrainer.Api.csproj" -c $BUILD_CONFIGURATION -o /app/pu
 FROM base AS final
 WORKDIR /app
 
-ENV ASPNETCORE_URLS="http://0.0.0.0:8080"
+# The second address is the local admin port the load-events command calls: loopback-only and never published,
+# so its requests need no token (see Auth/LocalAdminAccess.cs).
+ENV ASPNETCORE_URLS="http://0.0.0.0:8080;http://127.0.0.1:8081"
 COPY --from=publish /app/publish .
 
 RUN apt-get update && apt-get install -y --no-install-recommends nginx && \

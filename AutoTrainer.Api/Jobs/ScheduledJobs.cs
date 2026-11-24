@@ -1,3 +1,5 @@
+using AutoTrainer.Api.EventFiles;
+
 namespace AutoTrainer.Api.Jobs;
 
 public static class ScheduledJobs
@@ -7,6 +9,7 @@ public static class ScheduledJobs
     public static IServiceCollection AddScheduledJobs(this IServiceCollection services)
     {
         services.AddSingleton<IJobScheduleSource, EmbeddedJobScheduleSource>();
+        services.AddScheduledJob<LoadEventsJob>(LoadEventsJob.Name);
 
         return services;
     }

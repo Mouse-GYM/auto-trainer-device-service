@@ -38,12 +38,18 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Identifier")
                         .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Name")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("OccurredAt")
                         .HasColumnType("TEXT");
 
                     b.Property<double?>("TargetYLimit")
@@ -53,6 +59,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt", "EventIndex");
 
                     b.ToTable("AnimalHistory", (string)null);
                 });
@@ -81,6 +89,12 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<double?>("EngagedIntensity")
                         .HasColumnType("REAL");
 
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<double?>("PreDisengageIntensity")
                         .HasColumnType("REAL");
 
@@ -105,6 +119,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.HasKey("Id");
 
                     b.HasIndex("SessionId");
+
+                    b.HasIndex("OccurredAt", "EventIndex");
 
                     b.ToTable("AutoClampAttempt", (string)null);
                 });
@@ -183,6 +199,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<int>("Method")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("INTEGER");
 
@@ -192,6 +211,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.HasKey("Id");
 
                     b.HasIndex("IntertrialResultId");
+
+                    b.HasIndex("OccurredAt");
 
                     b.ToTable("HandReachEvent", (string)null);
                 });
@@ -208,8 +229,14 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("FoodConsumed")
                         .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("RhMaxVpList")
                         .HasColumnType("TEXT");
@@ -227,6 +254,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt");
 
                     b.HasIndex("TrialId")
                         .IsUnique();
@@ -264,6 +293,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<int>("Method")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("INTEGER");
 
@@ -273,6 +305,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.HasKey("Id");
 
                     b.HasIndex("IntertrialResultId");
+
+                    b.HasIndex("OccurredAt");
 
                     b.ToTable("OtherReachEvent", (string)null);
                 });
@@ -307,6 +341,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<int>("Method")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("INTEGER");
 
@@ -320,6 +357,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
 
                     b.HasIndex("IntertrialResultId");
 
+                    b.HasIndex("OccurredAt");
+
                     b.HasIndex("TrialId");
 
                     b.ToTable("RawReachEvent", (string)null);
@@ -331,6 +370,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("ChangedField")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -338,6 +380,12 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("OccurredAt")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("PelletsConsumed")
@@ -356,6 +404,10 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Day", "OccurredAt");
+
+                    b.HasIndex("OccurredAt", "EventIndex");
 
                     b.ToTable("ReachStatusDay", (string)null);
                 });
@@ -366,10 +418,19 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("ChangedField")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("EventIndex")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("OccurredAt")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("PelletsConsumed")
@@ -388,6 +449,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt", "EventIndex");
 
                     b.ToTable("ReachStatusTotal", (string)null);
                 });
@@ -416,6 +479,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<int?>("FailedTrialCount")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime>("FirstEventAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Identifier")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -431,6 +497,8 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
 
                     b.HasKey("Id");
 
+                    b.HasIndex("FirstEventAt");
+
                     b.HasIndex("Identifier")
                         .IsUnique();
 
@@ -444,6 +512,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("AnimalSeenAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("BatchAnalysisAssignedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("BatchAnalysisId")
@@ -473,16 +544,25 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<string>("IntertrialDetectionError")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("IntertrialDetectionErrorAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("IntertrialDetectionSaveAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("IntertrialDetectionSaveError")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("IntertrialDetectionSaveErrorAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("IntertrialDetectionSaveLocation")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("IntertrialPelletShift")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("IntertrialPelletShiftAt")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("IntertrialSegmentationBeginAt")
@@ -494,10 +574,16 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<string>("IntertrialSegmentationError")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("IntertrialSegmentationErrorAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("IntertrialSegmentationSaveAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("IntertrialSegmentationSaveError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("IntertrialSegmentationSaveErrorAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("IntertrialSegmentationSaveLocation")

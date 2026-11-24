@@ -12,9 +12,9 @@ public class EmergencyStopHistory : SoftDeleteEntity
     // Producer event time (ApiEvent.When). CreatedAt remains the write time.
     public DateTime OccurredAt { get; set; }
 
-    // ApiEvent.Index -- time.perf_counter_ns() on the producer, identical on the event- and emergency-topic
-    // copies of the same event, so the notification path can correlate the two. Monotonic with an undefined
-    // reference point, so it is a correlation key only, never an identifier and never unique.
+    // ApiEvent.Index -- time.perf_counter_ns() on the producer. With OccurredAt it is the event's identity, used to
+    // skip an event that is already recorded. It is identical on the event- and emergency-topic copies of the same
+    // event, so it is also the notification path's correlation key.
     public long EventIndex { get; set; }
 
     // Exactly one is set, per Kind. The raw string is always kept, including when a reason converts to

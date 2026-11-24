@@ -37,7 +37,7 @@ public class AnimalDataStoreAutoClampTests : IDisposable
 
     private Task Apply(ApiEventKind kind, string? session, DateTime when, double? intensity = null,
         double? frequency = null, double? duration = null, AnimalDataStore? store = null) =>
-        (store ?? _store).ApplyAutoClampEventAsync("m", kind, new AutoClampEventValues(session, when)
+        (store ?? _store).ApplyAutoClampEventAsync("m", kind, new AutoClampEventValues(session, TestEvents.Next(when))
         {
             Intensity = intensity,
             Frequency = frequency,

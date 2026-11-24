@@ -77,8 +77,8 @@ public class AnimalDataStoreTests : IDisposable
             TargetYLimit = 4.5
         };
 
-        await _store.AddAnimalHistoryAsync(status);
-        await _store.AddAnimalHistoryAsync(status);
+        await _store.AddAnimalHistoryAsync(status, TestEvents.Next());
+        await _store.AddAnimalHistoryAsync(status, TestEvents.Next());
 
         using var db = Db("mouse-2");
         var rows = db.AnimalHistory.ToList();
@@ -92,7 +92,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task AddAnimalHistory_RegistersAnimalInDeviceDb_WithName()
     {
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "mouse-3", Name = "Nibbles" });
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "mouse-3", Name = "Nibbles" }, TestEvents.Next());
 
         using var device = DeviceDb();
         var animal = Assert.Single(device.Animals.ToList());
@@ -114,7 +114,7 @@ public class AnimalDataStoreTests : IDisposable
             Assert.Equal("", animal.Name);
         }
 
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "mouse-4", Name = "Pip" });
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "mouse-4", Name = "Pip" }, TestEvents.Next());
 
         using (var device = DeviceDb())
         {
@@ -126,9 +126,9 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task RepeatedAnimals_RegisterOnceEach()
     {
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "a", Name = "A" });
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "a", Name = "A" });
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "b", Name = "B" });
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "a", Name = "A" }, TestEvents.Next());
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "a", Name = "A" }, TestEvents.Next());
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "b", Name = "B" }, TestEvents.Next());
 
         using var device = DeviceDb();
         Assert.Equal(2, device.Animals.Count());
@@ -184,7 +184,7 @@ public class AnimalDataStoreTests : IDisposable
     {
         await _store.ApplySessionStartedAsync("m", SessionA, At(1), isAnalysisDeferred: true);
 
-        var summary = await _store.ApplySessionEndedAsync("m", SessionA, At(9),
+        var (summary, _) = await _store.ApplySessionEndedAsync("m", SessionA, At(9),
             captureTrialCount: 5, analysisTrialCount: 4, failedTrialCount: 1);
 
         Assert.NotNull(summary);
@@ -262,13 +262,13 @@ public class AnimalDataStoreTests : IDisposable
                       Reach(3, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
                 hand: [Reach(4, ReachEventMethod.LeftHand, ReachEventOutcome.Missed)],
                 other: [Reach(5, ReachEventMethod.Tongue, ReachEventOutcome.Stalled)],
-                food: 1));
+                food: 1), TestEvents.Next());
 
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA,
             Response([Reach(9, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
                 hand: [Reach(8, ReachEventMethod.LeftHand, ReachEventOutcome.Missed)],
                 other: [Reach(7, ReachEventMethod.Tongue, ReachEventOutcome.Stalled)],
-                food: 2));
+                food: 2), TestEvents.Next());
 
         using var db = Db("m");
 
@@ -290,7 +290,7 @@ public class AnimalDataStoreTests : IDisposable
     public async Task IntertrialResult_ReplacingASoftDeletedResult_Succeeds()
     {
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
-            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         // A delete through the context is a soft delete, and the unique index on TrialId still counts the
         // tombstone -- so the replacement below only works because the store ignores query filters when it
@@ -303,7 +303,7 @@ public class AnimalDataStoreTests : IDisposable
         }
 
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
-            Response([Reach(9, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)], food: 3));
+            Response([Reach(9, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)], food: 3), TestEvents.Next());
 
         using (var db = Db("m"))
         {
@@ -318,9 +318,9 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
             Response([Reach(1, ReachEventMethod.Tongue, ReachEventOutcome.Missed)],
                 hand: [Reach(2, ReachEventMethod.Tongue, ReachEventOutcome.Missed)],
-                other: [Reach(3, ReachEventMethod.Tongue, ReachEventOutcome.Missed)]));
+                other: [Reach(3, ReachEventMethod.Tongue, ReachEventOutcome.Missed)]), TestEvents.Next());
 
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null, Response([]));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null, Response([]), TestEvents.Next());
 
         using var db = Db("m");
         Assert.Single(db.IntertrialResults.ToList());
@@ -333,7 +333,7 @@ public class AnimalDataStoreTests : IDisposable
     public async Task IntertrialResult_LinksTrialSessionAndBatch()
     {
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 4, BatchA,
-            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         using var db = Db("m");
 
@@ -355,7 +355,7 @@ public class AnimalDataStoreTests : IDisposable
             Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
                 hand: [Reach(2, ReachEventMethod.LeftHand, ReachEventOutcome.Missed)],
                 other: [Reach(3, ReachEventMethod.Tongue, ReachEventOutcome.Stalled)],
-                food: 7));
+                food: 7), TestEvents.Next());
 
         using var db = Db("m");
 
@@ -403,8 +403,8 @@ public class AnimalDataStoreTests : IDisposable
     {
         var day = new DateOnly(2026, 7, 13);
 
-        await _store.AddReachStatusIfChangedAsync("m", Status(1, 1, 1, 1), Status(1, 1, 1, 1), day);
-        await _store.AddReachStatusIfChangedAsync("m", Status(1, 1, 1, 1), Status(1, 1, 1, 1), day);
+        await _store.AddReachStatusIfChangedAsync("m", Status(1, 1, 1, 1), Status(1, 1, 1, 1), day, TestEvents.Next());
+        await _store.AddReachStatusIfChangedAsync("m", Status(1, 1, 1, 1), Status(1, 1, 1, 1), day, TestEvents.Next());
 
         using (var db = Db("m"))
         {
@@ -412,7 +412,7 @@ public class AnimalDataStoreTests : IDisposable
             Assert.Single(db.ReachStatusDays.ToList());
         }
 
-        await _store.AddReachStatusIfChangedAsync("m", Status(2, 1, 1, 1), Status(2, 1, 1, 1), day);
+        await _store.AddReachStatusIfChangedAsync("m", Status(2, 1, 1, 1), Status(2, 1, 1, 1), day, TestEvents.Next());
 
         using (var db = Db("m"))
         {
@@ -429,9 +429,9 @@ public class AnimalDataStoreTests : IDisposable
     public async Task ReachStatus_NewDayWithIdenticalCounts_WritesDayRowOnly()
     {
         await _store.AddReachStatusIfChangedAsync("m", Status(5, 4, 3, 2), Status(0, 0, 0, 0),
-            new DateOnly(2026, 7, 13));
+            new DateOnly(2026, 7, 13), TestEvents.Next());
         await _store.AddReachStatusIfChangedAsync("m", Status(5, 4, 3, 2), Status(0, 0, 0, 0),
-            new DateOnly(2026, 7, 14));
+            new DateOnly(2026, 7, 14), TestEvents.Next());
 
         using var db = Db("m");
 
@@ -445,8 +445,8 @@ public class AnimalDataStoreTests : IDisposable
     public async Task GetReachStatus_ReturnsMostRecentTotal_AndDayRowForDeviceDay()
     {
         var day = new DateOnly(2026, 7, 18);
-        await _store.AddReachStatusIfChangedAsync("m", Status(1, 1, 1, 1), Status(1, 1, 1, 1), day);
-        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(3, 2, 1, 0), day);   // newer
+        await _store.AddReachStatusIfChangedAsync("m", Status(1, 1, 1, 1), Status(1, 1, 1, 1), day, TestEvents.Next());
+        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(3, 2, 1, 0), day, TestEvents.Next());   // newer
 
         var rs = await _store.GetReachStatusAsync("m", day);
 
@@ -459,7 +459,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetReachStatus_UnknownDeviceDay_OmitsDayPortion()
     {
-        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(3, 2, 1, 0), new DateOnly(2026, 7, 18));
+        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(3, 2, 1, 0), new DateOnly(2026, 7, 18), TestEvents.Next());
 
         var rs = await _store.GetReachStatusAsync("m", deviceDay: null);
 
@@ -470,7 +470,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetReachStatus_DeviceDayWithoutRow_OmitsDayPortion()
     {
-        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(3, 2, 1, 0), new DateOnly(2026, 7, 17));
+        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(3, 2, 1, 0), new DateOnly(2026, 7, 17), TestEvents.Next());
 
         // Today is the 18th, but the only day row is the 17th's — a stale prior day is not "today".
         var rs = await _store.GetReachStatusAsync("m", new DateOnly(2026, 7, 18));
@@ -503,9 +503,9 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task ReachCountChange_Total_CarriesForwardOtherColumns()
     {
-        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(0, 0, 0, 0), null);
+        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(0, 0, 0, 0), null, TestEvents.Next());
 
-        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Total, ReachCountField.Reaches, 20, day: null);
+        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Total, ReachCountField.Reaches, 20, day: null, TestEvents.Next());
 
         using var db = Db("m");
         Assert.Equal(2, db.ReachStatusTotals.Count());
@@ -523,9 +523,9 @@ public class AnimalDataStoreTests : IDisposable
     public async Task ReachCountChange_Day_SameDay_CarriesForwardOtherColumns()
     {
         var day = new DateOnly(2026, 7, 13);
-        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(3, 2, 1, 0), day);
+        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(3, 2, 1, 0), day, TestEvents.Next());
 
-        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Day, ReachCountField.SuccessfulReaches, 5, day);
+        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Day, ReachCountField.SuccessfulReaches, 5, day, TestEvents.Next());
 
         using var db = Db("m");
         Assert.Equal(2, db.ReachStatusDays.Count());
@@ -545,11 +545,11 @@ public class AnimalDataStoreTests : IDisposable
     public async Task ReachCountChange_Day_NewDay_StartsFromZeros_NotPreviousDay()
     {
         var day1 = new DateOnly(2026, 7, 13);
-        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(30, 20, 10, 5), day1);
+        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(30, 20, 10, 5), day1, TestEvents.Next());
 
         // First count of the next day: only PelletsPresented=2, everything else must be 0 (not day1's carryover).
         var day2 = new DateOnly(2026, 7, 14);
-        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Day, ReachCountField.PelletsPresented, 2, day2);
+        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Day, ReachCountField.PelletsPresented, 2, day2, TestEvents.Next());
 
         using var db = Db("m");
         var latest = db.ReachStatusDays.OrderByDescending(r => r.Id).First();
@@ -564,9 +564,9 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task ReachCountChange_SameValue_NoNewRow()
     {
-        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(0, 0, 0, 0), null);
+        await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(0, 0, 0, 0), null, TestEvents.Next());
 
-        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Total, ReachCountField.PelletsPresented, 10, day: null);
+        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Total, ReachCountField.PelletsPresented, 10, day: null, TestEvents.Next());
 
         using var db = Db("m");
         Assert.Single(db.ReachStatusTotals.ToList());   // 10 == 10 -> nothing appended
@@ -576,7 +576,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task ReachCountChange_NoPriorRow_StartsFromZeros()
     {
-        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Total, ReachCountField.PelletsConsumed, 4, day: null);
+        await _store.ApplyReachCountChangeAsync("m", ReachCountScope.Total, ReachCountField.PelletsConsumed, 4, day: null, TestEvents.Next());
 
         using var db = Db("m");
         var row = Assert.Single(db.ReachStatusTotals.ToList());
@@ -590,7 +590,7 @@ public class AnimalDataStoreTests : IDisposable
     // Writes one day-status row for `day` with the given day counts (totals held constant so only day rows move).
     private Task AddDayAsync(DateOnly day, int presented, int consumed, int reaches, int successful) =>
         _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0),
-            Status(presented, consumed, reaches, successful), day);
+            Status(presented, consumed, reaches, successful), day, TestEvents.Next());
 
     [Fact]
     public async Task LoadFiveDay_SumsLatestPerDayOverFiveDayWindow_ExcludingTheSixthDay()
@@ -732,7 +732,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetRawReachEvents_PagesAndFiltersByCode()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches), TestEvents.Next());
 
         var all = await _store.GetRawReachEventsAsync("m", Recent, [], [], Page);
         Assert.Equal(2, all.TotalCount);
@@ -750,7 +750,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task CountRawReachEvents_MatchesFilters()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches), TestEvents.Next());
 
         Assert.Equal(2, await _store.CountRawReachEventsAsync("m", Recent, [], []));
         Assert.Equal(1, await _store.CountRawReachEventsAsync("m", Recent, [2], []));            // right_hand only
@@ -761,7 +761,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetHandReachEvents_PagesAndFiltersByCode()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], hand: TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], hand: TwoReaches), TestEvents.Next());
 
         Assert.Empty((await _store.GetHandReachEventsAsync("ghost", Recent, [], [], Page)).Items);   // no database
         Assert.Equal(2, (await _store.GetHandReachEventsAsync("m", Recent, [], [], Page)).TotalCount);
@@ -779,7 +779,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task CountHandReachEvents_MatchesFilters()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], hand: TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], hand: TwoReaches), TestEvents.Next());
 
         Assert.Equal(2, await _store.CountHandReachEventsAsync("m", Recent, [], []));
         Assert.Equal(1, await _store.CountHandReachEventsAsync("m", Recent, [2], []));
@@ -790,7 +790,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetOtherReachEvents_PagesAndFiltersByCode()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], other: TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], other: TwoReaches), TestEvents.Next());
 
         Assert.Empty((await _store.GetOtherReachEventsAsync("ghost", Recent, [], [], Page)).Items);   // no database
         Assert.Equal(2, (await _store.GetOtherReachEventsAsync("m", Recent, [], [], Page)).TotalCount);
@@ -808,7 +808,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task CountOtherReachEvents_MatchesFilters()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], other: TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response([], other: TwoReaches), TestEvents.Next());
 
         Assert.Equal(2, await _store.CountOtherReachEventsAsync("m", Recent, [], []));
         Assert.Equal(1, await _store.CountOtherReachEventsAsync("m", Recent, [2], []));
@@ -819,8 +819,8 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetIntertrialResults_NewestFirst_WithDeviceIdentifiersAndParsedList()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches, food: 3));
-        await _store.ReplaceIntertrialResultAsync("m", SessionB, 2, null, Response([]));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches, food: 3), TestEvents.Next());
+        await _store.ReplaceIntertrialResultAsync("m", SessionB, 2, null, Response([]), TestEvents.Next());
 
         var all = await _store.GetIntertrialResultsAsync("m", Recent, Page);
         Assert.Equal(2, all.TotalCount);
@@ -845,12 +845,12 @@ public class AnimalDataStoreTests : IDisposable
         Assert.Empty((await _store.GetIntertrialResultsAsync("ghost", Recent, Page)).Items);   // no database
     }
 
-    // The endpoint's premise: one `within` selects a result together with its reach rows, because a single
-    // SaveChanges stamps them all with the same CreatedAt.
+    // The endpoint's premise: one `within` selects a result together with its reach rows, because the
+    // result carries the event time of its intertrialResponse, and every reach row copies it.
     [Fact]
     public async Task GetIntertrialResults_ObservedAtMatchesItsReachRows()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches, hand: TwoReaches));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches, hand: TwoReaches), TestEvents.Next());
 
         var result = Assert.Single((await _store.GetIntertrialResultsAsync("m", Recent, Page)).Items);
         var raw = await _store.GetRawReachEventsAsync("m", Recent, [], [], Page);
@@ -863,8 +863,8 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task CountIntertrialResults_MatchesWindow()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches));
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 2, BatchA, Response([]));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, BatchA, Response(TwoReaches), TestEvents.Next());
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 2, BatchA, Response([]), TestEvents.Next());
 
         Assert.Equal(2, await _store.CountIntertrialResultsAsync("m", Recent));
         Assert.Equal(0, await _store.CountIntertrialResultsAsync("m", DateTime.UtcNow.AddDays(1)));
@@ -905,10 +905,10 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialPelletPresented,
             new TrialEventValues(SessionC, 1, null, At(3)));
 
-        var all = await _store.GetSessionsAsync("m", new SessionFilter(Recent), Page);
-        Assert.Equal(3, all.TotalCount);   // includes the null-StartedAt session (window is on CreatedAt)
+        var all = await _store.GetSessionsAsync("m", new SessionFilter(At(0)), Page);
+        Assert.Equal(3, all.TotalCount);   // includes the null-StartedAt session (window is on FirstEventAt)
 
-        var deferred = await _store.GetSessionsAsync("m", new SessionFilter(Recent, IsAnalysisDeferred: true), Page);
+        var deferred = await _store.GetSessionsAsync("m", new SessionFilter(At(0), IsAnalysisDeferred: true), Page);
         Assert.Equal(SessionA, Assert.Single(deferred.Items).Identifier);
     }
 
@@ -941,7 +941,7 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialPelletSeen, new TrialEventValues(SessionB, 1, null, At(3)));
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialAnimalSeen, new TrialEventValues(SessionB, 1, null, At(4)));
         await _store.ReplaceIntertrialResultAsync("m", SessionB, 1, null,
-            Response([], hand: [Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+            Response([], hand: [Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         await _store.ApplySessionStartedAsync("m", SessionC, At(5), isAnalysisDeferred: false);
 
@@ -961,7 +961,7 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialStarted, new TrialEventValues(SessionA, 1, null, At(1)));
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
             Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
-                hand: [Reach(2, ReachEventMethod.LeftHand, ReachEventOutcome.Eaten)]));
+                hand: [Reach(2, ReachEventMethod.LeftHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         Assert.Equal(0, await _store.CountSessionsAsync("m", new SessionFilter(RequireReachesTrial: true)));
     }
@@ -995,7 +995,7 @@ public class AnimalDataStoreTests : IDisposable
             new TrialEventValues(SessionA, 7, BatchA, At(2)) { Reason = "r" });
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA,
             Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
-                hand: [Reach(2, ReachEventMethod.RightHand, ReachEventOutcome.Grabbed)]));
+                hand: [Reach(2, ReachEventMethod.RightHand, ReachEventOutcome.Grabbed)]), TestEvents.Next());
 
         var bare = await _store.GetSessionAsync("m", SessionA, default, default);
         Assert.NotNull(bare);
@@ -1024,12 +1024,12 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialEnded,
             new TrialEventValues(SessionA, 1, null, At(1)) { Result = CaptureAnalysisResult.AnalysisSucceeded });
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
-            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialEnded,
             new TrialEventValues(SessionA, 2, null, At(2)) { Result = CaptureAnalysisResult.CaptureOnly });
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 2, null,
-            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Missed)]));
+            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Missed)]), TestEvents.Next());
 
         var performed = await _store.GetTrialsAsync("m", SessionA, new TrialFilter(true), default, Page);
         Assert.Equal(1, Assert.Single(performed.Items).Identifier);
@@ -1045,7 +1045,7 @@ public class AnimalDataStoreTests : IDisposable
             new TrialEventValues(SessionA, 1, null, At(1)));
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
             Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)],
-                hand: [Reach(2, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+                hand: [Reach(2, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         // Delete through the context, which AppDbContext turns into a soft delete. (A redelivery would not do:
         // it hard-deletes, so the rows would be gone rather than filtered, and this would pass even if the
@@ -1123,7 +1123,7 @@ public class AnimalDataStoreTests : IDisposable
         await _store.ApplyTrialEventAsync("m", ApiEventKind.TrialStarted,
             new TrialEventValues(SessionA, 5, null, At(1)) { Reason = "hi" });
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 5, null,
-            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+            Response([Reach(1, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
 
         var trial = await _store.GetTrialAsync("m", SessionA, 5, expandRightHandReaches: false);
         Assert.NotNull(trial);
@@ -1141,7 +1141,7 @@ public class AnimalDataStoreTests : IDisposable
                 hand: [Reach(2, ReachEventMethod.LeftHand, ReachEventOutcome.Missed)],
                 other: [Reach(3, ReachEventMethod.Tongue, ReachEventOutcome.Stalled),
                         Reach(4, ReachEventMethod.Tongue, ReachEventOutcome.Stalled)],
-                food: 9));
+                food: 9), TestEvents.Next());
 
         // The scalars ride on the unexpanded projection too, so a trials list carries them.
         var trial = await _store.GetTrialAsync("m", SessionA, 5, expandRightHandReaches: false);
@@ -1171,7 +1171,7 @@ public class AnimalDataStoreTests : IDisposable
                  Reach(6, ReachEventMethod.RightHand, ReachEventOutcome.Missed),
                  Reach(7, ReachEventMethod.LeftHand, ReachEventOutcome.Missed),
                  Reach(8, ReachEventMethod.Tongue, ReachEventOutcome.None)],
-                other: [Reach(9, ReachEventMethod.Other, ReachEventOutcome.None)]));
+                other: [Reach(9, ReachEventMethod.Other, ReachEventOutcome.None)]), TestEvents.Next());
 
         var trial = await _store.GetTrialAsync("m", SessionA, 5, expandRightHandReaches: false);
 
@@ -1223,11 +1223,11 @@ public class AnimalDataStoreTests : IDisposable
     {
         await _store.ApplySessionStartedAsync("m", SessionA, At(1), isAnalysisDeferred: false);
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 1, null,
-            Response([], hand: [Reach(10, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]));
+            Response([], hand: [Reach(10, ReachEventMethod.RightHand, ReachEventOutcome.Eaten)]), TestEvents.Next());
         await _store.ReplaceIntertrialResultAsync("m", SessionA, 2, null,
             Response([], hand:
                 [Reach(20, ReachEventMethod.RightHand, ReachEventOutcome.Missed),
-                 Reach(21, ReachEventMethod.LeftHand, ReachEventOutcome.Missed)]));
+                 Reach(21, ReachEventMethod.LeftHand, ReachEventOutcome.Missed)]), TestEvents.Next());
 
         var session = await _store.GetSessionAsync("m", SessionA,
             new SessionExpand(true, true, false), SortRequest.From("identifier"));
@@ -1279,9 +1279,9 @@ public class AnimalDataStoreTests : IDisposable
             DcsSendY = 2.0,
             DcsSendZ = 3.0,
             TargetYLimit = 4.5
-        });
+        }, TestEvents.Next());
         await _store.AddReachStatusIfChangedAsync("m", Status(10, 9, 8, 7), Status(2, 1, 1, 0),
-            new DateOnly(2026, 7, 13));
+            new DateOnly(2026, 7, 13), TestEvents.Next());
 
         var detail = await _store.GetAnimalDetailAsync("m");
 
@@ -1300,9 +1300,9 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetAnimalDetail_FiveDay_AggregatesAcrossDays()
     {
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "W" });
-        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(3, 0, 0, 0), new DateOnly(2026, 7, 14));
-        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(5, 0, 0, 0), new DateOnly(2026, 7, 15));
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "W" }, TestEvents.Next());
+        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(3, 0, 0, 0), new DateOnly(2026, 7, 14), TestEvents.Next());
+        await _store.AddReachStatusIfChangedAsync("m", Status(0, 0, 0, 0), Status(5, 0, 0, 0), new DateOnly(2026, 7, 15), TestEvents.Next());
 
         var detail = await _store.GetAnimalDetailAsync("m");
 
@@ -1313,7 +1313,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetAnimalDetail_NoDayRows_FiveDayIsNull()
     {
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "W" });
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "W" }, TestEvents.Next());
 
         var detail = await _store.GetAnimalDetailAsync("m");
 
@@ -1336,7 +1336,7 @@ public class AnimalDataStoreTests : IDisposable
     public async Task GetAnimalDetail_CarriesNotesFromDeviceRegistry()
     {
         // AddAnimalHistoryAsync creates the registry row via SetAnimalNameAsync.
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "Whiskers" });
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "Whiskers" }, TestEvents.Next());
         await SetRegistryNotesAsync("m", "prefers left paw", "skittish after 16:00");
 
         var detail = await _store.GetAnimalDetailAsync("m");
@@ -1359,7 +1359,7 @@ public class AnimalDataStoreTests : IDisposable
     [Fact]
     public async Task GetAnimalDetail_NoRegistryRow_NotesAreEmpty()
     {
-        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "W" });
+        await _store.AddAnimalHistoryAsync(new ApiAnimalStatus { Identifier = "m", Name = "W" }, TestEvents.Next());
 
         using (var db = DeviceDb())
         {

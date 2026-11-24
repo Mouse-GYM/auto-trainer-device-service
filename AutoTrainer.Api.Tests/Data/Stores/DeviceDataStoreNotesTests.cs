@@ -246,7 +246,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
 
             var page = await store.GetBehaviorNotesAsync("id-a", NoSort, FirstPage);
 
@@ -262,7 +262,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
 
             var now = DateTime.UtcNow;
             var first = await store.AddBehaviorNoteAsync("id-a", "first", Alice.Id);
@@ -285,8 +285,8 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
-            await store.SetAnimalNameAsync("id-b", "Beta");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
+            await store.SetAnimalNameAsync("id-b", "Beta", TestEvents.Next());
 
             var note = (await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00", Alice.Id)).Note!;
 
@@ -307,7 +307,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
             var note = (await store.AddBehaviorNoteAsync("id-a", "before", Alice.Id)).Note!;
 
             var edited = await store.EditBehaviorNoteAsync("id-a", note.Id, "after", Alice);
@@ -325,7 +325,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
             var note = (await store.AddBehaviorNoteAsync("id-a", "gone", Alice.Id)).Note!;
 
             Assert.Equal(NoteWriteOutcome.Ok, (await store.DeleteBehaviorNoteAsync("id-a", note.Id, Alice)).Outcome);
@@ -347,7 +347,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
 
             var now = DateTime.UtcNow;
             var older = (await store.AddBehaviorNoteAsync("id-a", "older", Alice.Id)).Note!;
@@ -370,7 +370,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
             await store.AddBehaviorNoteAsync("id-a", "skittish after 16:00", Alice.Id);
 
             using (var db = factory.CreateDbContext())
@@ -394,7 +394,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
 
             using (var db = factory.CreateDbContext())
             {
@@ -431,8 +431,8 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
-            await store.SetAnimalNameAsync("id-b", "Beta");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
+            await store.SetAnimalNameAsync("id-b", "Beta", TestEvents.Next());
 
             var now = DateTime.UtcNow;
             var older = (await store.AddBehaviorNoteAsync("id-a", "older", Alice.Id)).Note!;
@@ -680,7 +680,7 @@ public class DeviceDataStoreNotesTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
             var system = await store.AddSystemNoteAsync("alice's", Alice.Id);
             var behavior = (await store.AddBehaviorNoteAsync("id-a", "alice's", Alice.Id)).Note!;
             await store.EditSystemNoteAsync(system.Id, "corrected", Admin);

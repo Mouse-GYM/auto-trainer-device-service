@@ -4,9 +4,10 @@ namespace AutoTrainer.Api.Data.Entities;
 // upward: the session is reached through the trial, and so is the batch (via the trial's optional
 // BatchAnalysis) -- the rule RawReachEvent's own comment states.
 //
-// One-to-one with Trial, so TrialId carries a UNIQUE index. A plain delete soft-deletes, like every other
-// table here; a result superseded by a new one for the same trial is HARD deleted first, because the unique
-// index counts soft-deleted rows and a tombstone would block the replacement. See
+// One-to-one with Trial, so TrialId carries a UNIQUE index. (OccurredAt, EventIndex) identifies the
+// intertrialResponse the result came from. A repeat of that same response changes nothing; a response later in
+// event order replaces the result, and an earlier one is ignored. The replaced result is HARD deleted first,
+// because the unique index counts soft-deleted rows and a tombstone would block the replacement. See
 // AnimalDataStore.ReplaceIntertrialResultAsync.
 public class IntertrialResult : SoftDeleteEntity
 {
@@ -14,6 +15,9 @@ public class IntertrialResult : SoftDeleteEntity
 
     [JsonIgnore]
     public Trial? Trial { get; set; }
+
+    public DateTime OccurredAt { get; set; }
+    public long EventIndex { get; set; }
 
     // Right-hand max-reach vantage points, each [x, y, z] or null. Stored as a JSON TEXT column through a value
     // converter (see AnimalDbContext), so it is not queryable in SQL.

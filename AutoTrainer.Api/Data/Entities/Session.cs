@@ -15,6 +15,9 @@ public class Session : SoftDeleteEntity
     public int? AnalysisTrialCount { get; set; }
     public int? FailedTrialCount { get; set; }
 
+    // Earliest event time that referenced the session; always present, unlike StartedAt.
+    public DateTime FirstEventAt { get; set; }
+
     public ICollection<Trial> Trials { get; set; } = [];
     public ICollection<BatchAnalysis> BatchAnalyses { get; set; } = [];
     public ICollection<AutoClampAttempt> AutoClampAttempts { get; set; } = [];

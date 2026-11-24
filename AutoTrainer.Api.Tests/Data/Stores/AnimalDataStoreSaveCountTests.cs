@@ -112,7 +112,7 @@ public class AnimalDataStoreSaveCountTests : IDisposable
         await _store.EnsureAnimalDatabaseAsync("m");
         _factory.Counter.Reset();
 
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA, Response());
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA, Response(), TestEvents.Next());
 
         Assert.Equal(1, _factory.Counter.Count);
 
@@ -131,14 +131,14 @@ public class AnimalDataStoreSaveCountTests : IDisposable
     [Fact]
     public async Task IntertrialResult_ReplacementRollsBackWhenTheInsertFails()
     {
-        await _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA, Response(food: 1));
+        await _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA, Response(food: 1), TestEvents.Next());
 
         // The replacement hard-deletes the durable result and its children, then inserts. Make the insert
         // fail: without the explicit transaction around the pair, the deletes would already have committed
         // and the trial would be left with no result at all.
         _factory.Counter.ThrowOnSave = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA, Response(food: 2)));
+            _store.ReplaceIntertrialResultAsync("m", SessionA, 7, BatchA, Response(food: 2), TestEvents.Next()));
         _factory.Counter.ThrowOnSave = false;
 
         await using var db = _factory.Create("m");
@@ -177,7 +177,7 @@ public class AnimalDataStoreSaveCountTests : IDisposable
         _factory.Counter.Reset();
 
         await _store.ApplyAutoClampEventAsync("m", ApiEventKind.AutoClampEngaged,
-            new AutoClampEventValues(SessionA, DateTime.UtcNow) { Intensity = 100 });
+            new AutoClampEventValues(SessionA, TestEvents.Next()) { Intensity = 100 });
 
         Assert.Equal(1, _factory.Counter.Count);
 

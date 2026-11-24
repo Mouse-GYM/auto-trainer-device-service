@@ -48,8 +48,8 @@ internal sealed class ReportTestRig : IDisposable
         hubClients.Setup(c => c.All).Returns(new Mock<IMessageHub>().Object);
         hub.Setup(h => h.Clients).Returns(hubClients.Object);
 
-        Device = new AutotrainerDevice(new Mock<ICommandTaskQueue>().Object, hub.Object,
-            NullLogger<AutotrainerDevice>.Instance, DeviceStore, AnimalStore);
+        Device = TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object, DeviceStore, AnimalStore,
+            Time);
     }
 
     public SqliteStorage Storage { get; }
@@ -71,6 +71,7 @@ internal sealed class ReportTestRig : IDisposable
         {
             Kind = kind,
             When = Time.GetUtcNow().ToUnixTimeSeconds(),
+            Index = (ulong)TestEvents.Next().EventIndex,
             Context = JsonSerializer.SerializeToElement(payload, JsonDefaults.CamelCase)
         });
 
@@ -83,7 +84,8 @@ internal sealed class ReportTestRig : IDisposable
         RaiseAsync(ApiEventKind.AnimalSelected, new ApiAnimalStatus { Identifier = identifier, Name = name });
 
     public Task ClampAsync(string animal, ApiEventKind kind, string? session, DateTime when, double? intensity = null) =>
-        AnimalStore.ApplyAutoClampEventAsync(animal, kind, new AutoClampEventValues(session, when) { Intensity = intensity });
+        AnimalStore.ApplyAutoClampEventAsync(animal, kind,
+            new AutoClampEventValues(session, TestEvents.Next(when)) { Intensity = intensity });
 
     public Task TrialAsync(string animal, ApiEventKind kind, string session, int trialId, DateTime when) =>
         AnimalStore.ApplyTrialEventAsync(animal, kind, new TrialEventValues(session, trialId, null, when));

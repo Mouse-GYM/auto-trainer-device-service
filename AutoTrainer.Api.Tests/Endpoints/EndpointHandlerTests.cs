@@ -228,11 +228,11 @@ public class EndpointHandlerTests
             await store.AddAlarmHistoryAsync(new ApiAlarmStatus
             {
                 AlarmId = ApiAlarmKind.AnimalMissing, IsActive = true, IsEnabled = true
-            });
+            }, TestEvents.Next());
             await store.AddAlarmHistoryAsync(new ApiAlarmStatus
             {
                 AlarmId = ApiAlarmKind.ExternalDoors, IsActive = true, IsEnabled = false
-            });
+            }, TestEvents.Next());
 
             var enabled = await DeviceEndpoints.GetAlarms(null, null, true, null, null, store, CancellationToken.None);
             var ok = Assert.IsType<Ok<PagedResult<AlarmDto>>>(enabled);
@@ -254,11 +254,11 @@ public class EndpointHandlerTests
             await store.AddDetectorHistoryAsync(new ApiDetectorStatus
             {
                 DetectorId = ApiDetectorKind.FrontDoor, IsActive = true, IsEnabled = true
-            });
+            }, TestEvents.Next());
             await store.AddDetectorHistoryAsync(new ApiDetectorStatus
             {
                 DetectorId = ApiDetectorKind.SlidingDoor, IsActive = true, IsEnabled = false
-            });
+            }, TestEvents.Next());
 
             var disabled = await DeviceEndpoints.GetDetectors(null, null, false, null, null, store,
                 CancellationToken.None);
@@ -350,7 +350,7 @@ public class EndpointHandlerTests
         var (factory, store) = TestDeviceStore.CreateMigrated();
         using (factory)
         {
-            await store.AddAlarmHistoryAsync(new ApiAlarmStatus { AlarmId = ApiAlarmKind.AnimalMissing, IsActive = true });
+            await store.AddAlarmHistoryAsync(new ApiAlarmStatus { AlarmId = ApiAlarmKind.AnimalMissing, IsActive = true }, TestEvents.Next());
 
             var result = await DeviceEndpoints.GetAlarms(null, null, null, null, null, store, CancellationToken.None);
 

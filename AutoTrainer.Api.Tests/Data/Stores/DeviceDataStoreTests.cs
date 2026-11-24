@@ -17,28 +17,22 @@ public class DeviceDataStoreTests
         return (factory, store);
     }
 
-    // Adds an AlarmHistory row and backdates its CreatedAt (the Modified audit only bumps UpdatedAt, so the
-    // backdated CreatedAt survives), giving tests control over the observation time.
+    // Records an alarm event at the given event time, which is what the readers window, order and report on.
     private static async Task SeedAlarmAsync(TestDeviceDbContextFactory factory, ApiAlarmKind kind,
-        DateTime createdAt, bool isEnabled = true)
+        DateTime occurredAt, bool isEnabled = true)
     {
-        using var db = factory.CreateDbContext();
-        var e = new Entities.AlarmHistory { AlarmId = kind, IsActive = true, IsEnabled = isEnabled };
-        db.AlarmHistory.Add(e);
-        await db.SaveChangesAsync();
-        e.CreatedAt = createdAt;
-        await db.SaveChangesAsync();
+        var store = new DeviceDataStore(factory, NullLogger<DeviceDataStore>.Instance);
+        await store.AddAlarmHistoryAsync(new ApiAlarmStatus { AlarmId = kind, IsActive = true, IsEnabled = isEnabled },
+            TestEvents.Next(occurredAt));
     }
 
     private static async Task SeedDetectorAsync(TestDeviceDbContextFactory factory, ApiDetectorKind kind,
-        DateTime createdAt, bool isEnabled = true)
+        DateTime occurredAt, bool isEnabled = true)
     {
-        using var db = factory.CreateDbContext();
-        var e = new Entities.DetectorHistory { DetectorId = kind, IsActive = true, IsEnabled = isEnabled };
-        db.DetectorHistory.Add(e);
-        await db.SaveChangesAsync();
-        e.CreatedAt = createdAt;
-        await db.SaveChangesAsync();
+        var store = new DeviceDataStore(factory, NullLogger<DeviceDataStore>.Instance);
+        await store.AddDetectorHistoryAsync(
+            new ApiDetectorStatus { DetectorId = kind, IsActive = true, IsEnabled = isEnabled },
+            TestEvents.Next(occurredAt));
     }
 
     [Fact]
@@ -52,7 +46,7 @@ public class DeviceDataStoreTests
             await SeedAlarmAsync(factory, ApiAlarmKind.AnimalMissing, now.AddMinutes(-2));
             await SeedAlarmAsync(factory, ApiAlarmKind.AnimalMissing, now.AddMinutes(-1));
 
-            // No filter: total counts all three; ObservedAt is the row's CreatedAt; newest first.
+            // No filter: total counts all three; ObservedAt is the event time; newest first.
             var all = await store.GetAlarmsAsync(now.AddDays(-1), [], null, FirstPage);
             Assert.Equal(3, all.TotalCount);
             Assert.Equal(now.AddMinutes(-1), all.Items[0].ObservedAt, TimeSpan.FromSeconds(1));
@@ -174,8 +168,8 @@ public class DeviceDataStoreTests
         var (factory, store) = NewStore();
         using (factory)
         {
-            await store.SetAnimalNameAsync("id-b", "Beta");
-            await store.SetAnimalNameAsync("id-a", "Alpha");
+            await store.SetAnimalNameAsync("id-b", "Beta", TestEvents.Next());
+            await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
 
             var animals = await store.GetAnimalsAsync();
 
@@ -197,7 +191,7 @@ public class DeviceDataStoreTests
         await store.InitializeAsync();
         await store.InitializeAsync();   // idempotent: migrating an already-migrated database is a no-op
 
-        await store.SetAnimalNameAsync("id-a", "Alpha");
+        await store.SetAnimalNameAsync("id-a", "Alpha", TestEvents.Next());
         Assert.Single(await store.GetAnimalsAsync());
     }
 

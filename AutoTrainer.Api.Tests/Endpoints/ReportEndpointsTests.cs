@@ -103,10 +103,10 @@ public class ReportEndpointsTests : IDisposable
         await Success("m1", "a1", 0);
         await Success("m2", "b1", 10);
         await Success("m1", "a2", 20);
-        await _rig.DeviceStore.SetAnimalNameAsync("m1", "Lingo001");
-        await _rig.DeviceStore.SetAnimalNameAsync("m2", "Lingo002");
+        await _rig.DeviceStore.SetAnimalNameAsync("m1", "Lingo001", TestEvents.Next());
+        await _rig.DeviceStore.SetAnimalNameAsync("m2", "Lingo002", TestEvents.Next());
         await _rig.AnimalStore.EnsureAnimalDatabaseAsync("m3");
-        await _rig.DeviceStore.SetAnimalNameAsync("m3", "Aardvark");
+        await _rig.DeviceStore.SetAnimalNameAsync("m3", "Aardvark", TestEvents.Next());
 
         var report = await _rig.GetOkAsync(Nov4, animal: token);
 

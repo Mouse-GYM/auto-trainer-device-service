@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using AutoTrainer.Api.Auth;
 using AutoTrainer.Api.Aws;
 using AutoTrainer.Api.CommandQueue;
@@ -5,13 +7,19 @@ using AutoTrainer.Api.Data;
 using AutoTrainer.Api.Endpoints;
 using AutoTrainer.Api.Data.Stores;
 using AutoTrainer.Api.Emergency;
+using AutoTrainer.Api.EventFiles;
 using AutoTrainer.Api.Hub;
 using AutoTrainer.Api.Jobs;
 using AutoTrainer.Api.MessageQueue;
 using AutoTrainer.Api.Models;
 using AutoTrainer.Api.Options;
+using AutoTrainer.Api.Recording;
 using AutoTrainer.Api.Video;
 using AutoTrainer.Api.Workers;
+
+// Command mode: no host, worker, subscription or database -- it calls the running service's endpoint.
+if (LoadEventsCommand.IsInvoked(args))
+    return await LoadEventsCommand.RunAsync(args, Console.Out);
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -37,6 +45,9 @@ builder.Services.AddDbContextFactory<DeviceDbContext>((sp, options) =>
 builder.Services.AddSingleton<IAnimalDbContextFactory, AnimalDbContextFactory>();
 builder.Services.AddSingleton<IDeviceDataStore, DeviceDataStore>();
 builder.Services.AddSingleton<IAnimalDataStore, AnimalDataStore>();
+builder.Services.AddSingleton<IEventRecorder, EventRecorder>();
+builder.Services.AddSingleton<IEventFileLoader, EventFileLoader>();
+builder.Services.AddSingleton<LocalAdminAccess>();
 builder.Services.AddSingleton<IAwsClientFactory, AwsClientFactory>();
 // AddAuthentication also registers this, but only as a side effect; the scheduled jobs depend on it directly.
 builder.Services.AddSingleton(TimeProvider.System);
@@ -86,6 +97,20 @@ SIPSorcery.LogFactory.Set(app.Services.GetRequiredService<ILoggerFactory>());
 
 var storage = app.Services.GetRequiredService<ISqliteStorage>();
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
+
+// The tokenless local admin port is trusted only once Kestrel's actual bindings show it is loopback-only. A request
+// that arrives before then finds the exemption off and needs a token.
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses
+        ?? [];
+    var localAdmin = app.Services.GetRequiredService<LocalAdminAccess>();
+    localAdmin.Configure(addresses);
+    if (!localAdmin.Enabled)
+        startupLogger.LogWarning(
+            "The local admin port {Port} is not bound to loopback alone ({Addresses}); every load-events caller needs a token.",
+            LocalAdminAccess.Port, string.Join(", ", addresses));
+});
 
 var jobProblems = ScheduledJobs.Validate(app.Services);
 
@@ -157,6 +182,7 @@ app.MapSessionEndpoints();
 app.MapAnimalEndpoints();
 app.MapLiveFeedEndpoints();
 app.MapReportEndpoints();
+app.MapEventLoadEndpoints();
 
 app.MapHub<MessageHub>(MessageHub.Route, options => options.CloseOnAuthenticationExpiration = true);
 

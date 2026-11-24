@@ -33,9 +33,8 @@ public class NotesEndpointTests
         deviceStore.Setup(s => s.GetLatestSystemNoteAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync((NoteDto?)null);
 
-        var device = new AutotrainerDevice(
-            new Mock<ICommandTaskQueue>().Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
-            deviceStore.Object, new Mock<IAnimalDataStore>().Object);
+        var device = TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object, deviceStore.Object,
+            new Mock<IAnimalDataStore>().Object);
 
         return (device, clients, deviceStore);
     }

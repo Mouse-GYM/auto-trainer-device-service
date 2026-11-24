@@ -35,9 +35,7 @@ public class AutotrainerDeviceAutoClampEventTests
         deviceStore.Setup(s => s.GetAnimalNotesAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(AnimalNotes.Empty);
 
-        var device = new AutotrainerDevice(
-            queue.Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
-            deviceStore.Object, animalStore.Object);
+        var device = TestDevices.Create(queue.Object, hub.Object, deviceStore.Object, animalStore.Object);
 
         return (device, clients, animalStore);
     }

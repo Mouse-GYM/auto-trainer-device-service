@@ -22,13 +22,18 @@ public class AnimalDbContext : AppDbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        modelBuilder.Entity<AnimalHistory>().ToTable("AnimalHistory");
+        modelBuilder.Entity<AnimalHistory>(e =>
+        {
+            e.ToTable("AnimalHistory");
+            e.HasIndex(x => new { x.OccurredAt, x.EventIndex });
+        });
 
         modelBuilder.Entity<Session>(e =>
         {
             e.ToTable("Session");
             e.Property(x => x.Identifier).IsRequired();
             e.HasIndex(x => x.Identifier).IsUnique();
+            e.HasIndex(x => x.FirstEventAt);
         });
 
         modelBuilder.Entity<BatchAnalysis>(e =>
@@ -58,6 +63,7 @@ public class AnimalDbContext : AppDbContext
             // a trial has at most one result.
             e.HasOne(x => x.Trial).WithOne(t => t.IntertrialResult)
                 .HasForeignKey<IntertrialResult>(x => x.TrialId).IsRequired();
+            e.HasIndex(x => x.OccurredAt);
             // The comparer compares by serialized value: EF's default for a converted reference type is
             // reference equality, which would miss an in-place edit to the list.
             e.Property(x => x.RhMaxVpList).HasConversion(
@@ -74,6 +80,7 @@ public class AnimalDbContext : AppDbContext
         modelBuilder.Entity<RawReachEvent>(e =>
         {
             e.ToTable("RawReachEvent");
+            e.HasIndex(x => x.OccurredAt);
             e.HasOne(x => x.Trial).WithMany(t => t.RawReachEvents)
                 .HasForeignKey(x => x.TrialId).IsRequired();
             e.HasOne(x => x.IntertrialResult).WithMany(r => r.RawReachEvents)
@@ -83,6 +90,7 @@ public class AnimalDbContext : AppDbContext
         modelBuilder.Entity<HandReachEvent>(e =>
         {
             e.ToTable("HandReachEvent");
+            e.HasIndex(x => x.OccurredAt);
             e.HasOne(x => x.IntertrialResult).WithMany(r => r.HandReachEvents)
                 .HasForeignKey(x => x.IntertrialResultId).IsRequired();
         });
@@ -90,16 +98,28 @@ public class AnimalDbContext : AppDbContext
         modelBuilder.Entity<OtherReachEvent>(e =>
         {
             e.ToTable("OtherReachEvent");
+            e.HasIndex(x => x.OccurredAt);
             e.HasOne(x => x.IntertrialResult).WithMany(r => r.OtherReachEvents)
                 .HasForeignKey(x => x.IntertrialResultId).IsRequired();
         });
 
-        modelBuilder.Entity<ReachStatusTotal>().ToTable("ReachStatusTotal");
-        modelBuilder.Entity<ReachStatusDay>().ToTable("ReachStatusDay");
+        modelBuilder.Entity<ReachStatusTotal>(e =>
+        {
+            e.ToTable("ReachStatusTotal");
+            e.HasIndex(x => new { x.OccurredAt, x.EventIndex });
+        });
+
+        modelBuilder.Entity<ReachStatusDay>(e =>
+        {
+            e.ToTable("ReachStatusDay");
+            e.HasIndex(x => new { x.OccurredAt, x.EventIndex });
+            e.HasIndex(x => new { x.Day, x.OccurredAt });
+        });
 
         modelBuilder.Entity<AutoClampAttempt>(e =>
         {
             e.ToTable("AutoClampAttempt");
+            e.HasIndex(x => new { x.OccurredAt, x.EventIndex });
             e.HasOne(x => x.Session).WithMany(s => s.AutoClampAttempts)
                 .HasForeignKey(x => x.SessionId).IsRequired(false);
         });

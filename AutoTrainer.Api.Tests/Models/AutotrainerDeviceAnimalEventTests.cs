@@ -2,6 +2,7 @@ using System.Text.Json;
 using AutoTrainer.Api.ApiTypes;
 using AutoTrainer.Api.CommandQueue;
 using AutoTrainer.Api.Contracts;
+using AutoTrainer.Api.Data;
 using AutoTrainer.Api.Data.Stores;
 using AutoTrainer.Api.Endpoints;
 using AutoTrainer.Api.Hub;
@@ -36,9 +37,7 @@ public class AutotrainerDeviceAnimalEventTests
         deviceStore.Setup(s => s.GetAnimalNotesAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(AnimalNotes.Empty);
 
-        var device = new AutotrainerDevice(
-            queue.Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
-            deviceStore.Object, animalStore.Object);
+        var device = TestDevices.Create(queue.Object, hub.Object, deviceStore.Object, animalStore.Object);
 
         return (device, queue, clients, deviceStore, animalStore);
     }
@@ -76,7 +75,7 @@ public class AutotrainerDeviceAnimalEventTests
         await DrainAsync(device);
 
         animalStore.Verify(s => s.AddAnimalHistoryAsync(
-            It.Is<ApiAnimalStatus>(a => a.Identifier == "mouse-1"), It.IsAny<CancellationToken>()), Times.Once);
+            It.Is<ApiAnimalStatus>(a => a.Identifier == "mouse-1"), It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -89,14 +88,14 @@ public class AutotrainerDeviceAnimalEventTests
         await DrainAsync(device);
 
         animalStore.Verify(s => s.AddAnimalHistoryAsync(
-            It.IsAny<ApiAnimalStatus>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<ApiAnimalStatus>(), It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task AnimalSelected_StoreThrows_StillBroadcasts()
     {
         var (device, _, clients, _, animalStore) = Build();
-        animalStore.Setup(s => s.AddAnimalHistoryAsync(It.IsAny<ApiAnimalStatus>(), It.IsAny<CancellationToken>()))
+        animalStore.Setup(s => s.AddAnimalHistoryAsync(It.IsAny<ApiAnimalStatus>(), It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("boom"));
 
         device.OnApiEvent(Event(ApiEventKind.AnimalSelected, new ApiAnimalStatus { Identifier = "mouse-1" }));
@@ -164,7 +163,7 @@ public class AutotrainerDeviceAnimalEventTests
         var summary = new SessionSummaryDto(SessionA, null, null, false, 5, 4, 1);
         animalStore.Setup(s => s.ApplySessionEndedAsync("mouse-1", SessionA, It.IsAny<DateTime>(),
                 5, 4, 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(summary);
+            .ReturnsAsync((summary, (string?)null));
         animalStore.Setup(s => s.CountSessionsAsync("mouse-1",
                 It.Is<SessionFilter>(f => f.Since != null && f.IsAnalysisDeferred == null),
                 It.IsAny<CancellationToken>()))
@@ -266,7 +265,7 @@ public class AutotrainerDeviceAnimalEventTests
             "mouse-1", SessionA, 3, BatchA,
             It.Is<IntertrialResponse>(r => r.ReachEvents.Count == 1 && r.HandEvents.Count == 2
                 && r.OtherEvents.Count == 3 && r.FoodConsumed == 4),
-            It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -420,7 +419,7 @@ public class AutotrainerDeviceAnimalEventTests
             It.Is<ApiReachStatus>(r => r.PelletsPresented == 10),
             It.Is<ApiReachStatus>(r => r.PelletsPresented == 3),
             new DateOnly(2026, 7, 13),
-            It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -444,7 +443,7 @@ public class AutotrainerDeviceAnimalEventTests
         await DrainAsync(device);
 
         animalStore.Verify(s => s.ApplyReachCountChangeAsync(
-            "mouse-1", scope, field, 42, It.IsAny<DateOnly?>(), It.IsAny<CancellationToken>()), Times.Once);
+            "mouse-1", scope, field, 42, It.IsAny<DateOnly?>(), It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()), Times.Once);
 
         // The live Animal model is updated between systemStatus messages, and the change is broadcast. (The
         // Animal is a single mutated reference, so assert its state directly rather than via the captured arg.)
@@ -552,7 +551,7 @@ public class AutotrainerDeviceAnimalEventTests
         await DrainAsync(device);
 
         animalStore.Verify(s => s.ApplyReachCountChangeAsync(
-            "mouse-1", ReachCountScope.Day, ReachCountField.Reaches, 7, startedDay, It.IsAny<CancellationToken>()),
+            "mouse-1", ReachCountScope.Day, ReachCountField.Reaches, 7, startedDay, It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -576,7 +575,7 @@ public class AutotrainerDeviceAnimalEventTests
         await DrainAsync(device);
 
         animalStore.Verify(s => s.ApplyReachCountChangeAsync(
-            "mouse-1", ReachCountScope.Day, ReachCountField.Reaches, 3, startedDay, It.IsAny<CancellationToken>()),
+            "mouse-1", ReachCountScope.Day, ReachCountField.Reaches, 3, startedDay, It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -600,7 +599,7 @@ public class AutotrainerDeviceAnimalEventTests
         await DrainAsync(device);
 
         animalStore.Verify(s => s.ApplyReachCountChangeAsync(
-            "mouse-1", ReachCountScope.Day, ReachCountField.Reaches, 3, newerDayPath, It.IsAny<CancellationToken>()),
+            "mouse-1", ReachCountScope.Day, ReachCountField.Reaches, 3, newerDayPath, It.IsAny<EventIdentity>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 

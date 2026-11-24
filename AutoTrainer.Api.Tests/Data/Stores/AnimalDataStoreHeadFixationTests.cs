@@ -33,7 +33,7 @@ public class AnimalDataStoreHeadFixationTests : IDisposable
 
     private Task Clamp(ApiEventKind kind, string? session, DateTime when, double? intensity = null,
         double? frequency = null, double? duration = null) =>
-        _store.ApplyAutoClampEventAsync("m", kind, new AutoClampEventValues(session, when)
+        _store.ApplyAutoClampEventAsync("m", kind, new AutoClampEventValues(session, TestEvents.Next(when))
         {
             Intensity = intensity,
             Frequency = frequency,

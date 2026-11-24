@@ -24,4 +24,7 @@ public abstract class ReachEventBase : SoftDeleteEntity
     public int? LastFrame { get; set; }
     public int? MaxFrame { get; set; }
     public double DelaySincePresented { get; set; }
+
+    // The event time of the intertrialResponse that produced the result.
+    public DateTime OccurredAt { get; set; }
 }

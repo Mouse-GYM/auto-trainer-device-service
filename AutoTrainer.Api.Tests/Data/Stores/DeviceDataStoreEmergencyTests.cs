@@ -20,7 +20,7 @@ public class DeviceDataStoreEmergencyTests
         var (factory, store) = TestDeviceStore.CreateMigrated();
         using (factory)
         {
-            var id = await store.AddEmergencyStopAsync(
+            var (id, _) = await store.AddEmergencyStopAsync(
                 Stop("alarm-monitor: DOORS_OPEN", ApiAlarmKind.ExternalDoors, ApiAlarmKind.SystemFault),
                 Occurred, eventIndex: 4242);
 
@@ -133,10 +133,10 @@ public class DeviceDataStoreEmergencyTests
         var (factory, store) = TestDeviceStore.CreateMigrated();
         using (factory)
         {
-            var id = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, 1);
+            var (id, _) = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, 1);
             var sent = new DateTime(2026, 8, 3, 12, 0, 5, DateTimeKind.Utc);
 
-            Assert.True(await store.MarkNotificationSentAsync(id, sent));
+            Assert.True(await store.MarkNotificationSentAsync(id!.Value, sent));
 
             using var db = factory.CreateDbContext();
             Assert.Equal(sent, db.EmergencyStopHistory.Single().NotificationSentAt);
@@ -160,12 +160,12 @@ public class DeviceDataStoreEmergencyTests
         var (factory, store) = TestDeviceStore.CreateMigrated();
         using (factory)
         {
-            var id = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, 1);
+            var (id, _) = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, 1);
             var first = new DateTime(2026, 8, 3, 12, 0, 5, DateTimeKind.Utc);
             var second = new DateTime(2026, 8, 3, 12, 9, 9, DateTimeKind.Utc);
 
-            Assert.True(await store.MarkNotificationSentAsync(id, first));
-            Assert.False(await store.MarkNotificationSentAsync(id, second));
+            Assert.True(await store.MarkNotificationSentAsync(id!.Value, first));
+            Assert.False(await store.MarkNotificationSentAsync(id!.Value, second));
 
             using var db = factory.CreateDbContext();
             Assert.Equal(first, db.EmergencyStopHistory.Single().NotificationSentAt);
@@ -299,9 +299,9 @@ public class DeviceDataStoreEmergencyTests
             var now = DateTime.UtcNow;
             var sent = now.AddSeconds(-30);
 
-            var id = await store.AddEmergencyStopAsync(
+            var (id, _) = await store.AddEmergencyStopAsync(
                 Stop("alarm-monitor: DOORS_OPEN SYSTEM_FAULT"), now.AddMinutes(-1), 1);
-            await store.MarkNotificationSentAsync(id, sent);
+            await store.MarkNotificationSentAsync(id!.Value, sent);
 
             var item = Assert.Single((await store.GetEmergenciesAsync(now.AddDays(-1), [], [], [], FirstPage)).Items);
 
@@ -313,7 +313,7 @@ public class DeviceDataStoreEmergencyTests
         }
     }
 
-    // EventIndex is explicitly not unique. Stamping by primary key means a collision can never reach back
+    // EventIndex alone is not unique (only with OccurredAt). Stamping by primary key means a collision can never reach back
     // to an earlier event -- this pins that property.
     [Fact]
     public async Task DuplicateEventIndex_StampingOneLeavesTheOtherAlone()
@@ -323,10 +323,10 @@ public class DeviceDataStoreEmergencyTests
         {
             const long sharedIndex = 555;
 
-            var olderId = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, sharedIndex);
-            var newerId = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, sharedIndex);
+            var (olderId, _) = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred, sharedIndex);
+            var (newerId, _) = await store.AddEmergencyStopAsync(Stop("user-button"), Occurred.AddMinutes(1), sharedIndex);
 
-            await store.MarkNotificationSentAsync(newerId, DateTime.UtcNow);
+            await store.MarkNotificationSentAsync(newerId!.Value, DateTime.UtcNow);
 
             using var db = factory.CreateDbContext();
             Assert.Null(db.EmergencyStopHistory.Single(r => r.Id == olderId).NotificationSentAt);

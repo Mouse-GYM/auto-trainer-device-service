@@ -58,9 +58,8 @@ public class EmergencyWorkerTests
         hubClients.Setup(c => c.All).Returns(new Mock<IMessageHub>().Object);
         hub.Setup(h => h.Clients).Returns(hubClients.Object);
 
-        return new AutotrainerDevice(
-            new Mock<ICommandTaskQueue>().Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
-            store, new Mock<IAnimalDataStore>().Object);
+        return TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object, store,
+            new Mock<IAnimalDataStore>().Object);
     }
 
     private static async Task DrainAsync(AutotrainerDevice device)
@@ -143,7 +142,7 @@ public class EmergencyWorkerTests
         var store = new Mock<IDeviceDataStore>();
         store.Setup(s => s.AddEmergencyStopAsync(It.IsAny<ApiEmergencyStopPayload>(), It.IsAny<DateTime>(),
                 It.IsAny<long>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(77);
+            .ReturnsAsync(((int?)77, (string?)null));
 
         var device = BuildDevice(store.Object);
         var (worker, sns, clients) = BuildWorker(device, snsConfigured: true, publishSucceeds: true);
@@ -294,7 +293,7 @@ public class EmergencyWorkerTests
         {
             const ulong sharedIndex = 555;
 
-            var olderId = await realStore.AddEmergencyStopAsync(
+            var (olderId, _) = await realStore.AddEmergencyStopAsync(
                 new ApiEmergencyStopPayload { Reason = "user-button" },
                 DateTime.UtcNow.AddMinutes(-5), (long)sharedIndex);
 

@@ -36,6 +36,8 @@ internal sealed class AuthTestHost : IAsyncDisposable
 
     private static readonly RsaSecurityKey SigningKey = new(RSA.Create(2048)) { KeyId = "test" };
 
+    public static SecurityKey SigningKeyForTests => SigningKey;
+
     private readonly WebApplication _app;
 
     private AuthTestHost(WebApplication app, Mock<IDeviceDataStore> store)
@@ -145,8 +147,8 @@ internal sealed class AuthTestHost : IAsyncDisposable
         hubClients.Setup(c => c.All).Returns(new Mock<IMessageHub>().Object);
         hub.Setup(h => h.Clients).Returns(hubClients.Object);
 
-        return new AutotrainerDevice(new Mock<ICommandTaskQueue>().Object, hub.Object,
-            NullLogger<AutotrainerDevice>.Instance, store, new Mock<IAnimalDataStore>().Object);
+        return TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object, store,
+            new Mock<IAnimalDataStore>().Object);
     }
 
     public async ValueTask DisposeAsync()

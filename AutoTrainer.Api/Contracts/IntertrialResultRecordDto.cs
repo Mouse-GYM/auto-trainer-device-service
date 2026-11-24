@@ -1,7 +1,7 @@
 namespace AutoTrainer.Api.Contracts;
 
-// A persisted IntertrialResult row, as GET /intertrial-results returns it. ObservedAt is the row's CreatedAt,
-// which the result shares exactly with its reach rows (one SaveChanges stamps them all), so the same `within`
+// A persisted IntertrialResult row, as GET /intertrial-results returns it. ObservedAt is the producer's event time
+// of its intertrialResponse, which the result shares exactly with its reach rows, so the same `within`
 // selects the results behind the rows /raw-reaches and /hand-reaches return.
 //
 // SessionId/TrialId are the device's identifiers, as on IntertrialResultDto -- not the trial's row key, which

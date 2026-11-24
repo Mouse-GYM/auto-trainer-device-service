@@ -19,9 +19,14 @@ public sealed record TrialEventValues(string SessionId, int TrialId, string? Bat
 }
 
 // Every scalar an auto-clamp event can carry. None of the four events carries a session_id: SessionId is the
-// caller's best-fit in-progress session, null when unknown.
-public sealed record AutoClampEventValues(string? SessionId, DateTime When)
+// recording context's in-progress session, null when there is none or it is unknown. SessionKnown separates the
+// two: a known session (null included) corrects an existing attempt's session, an unknown one leaves it. Attempt
+// is the identity of the Engaged that opened the context's current attempt, when one was seen.
+public sealed record AutoClampEventValues(string? SessionId, EventIdentity Event)
 {
+    public DateTime When => Event.OccurredAt;
+    public EventIdentity? Attempt { get; init; }
+    public bool SessionKnown { get; init; }
     public double? Intensity { get; init; }
     public double? Frequency { get; init; }
     public double? Duration { get; init; }
@@ -31,7 +36,7 @@ public sealed record AutoClampEventValues(string? SessionId, DateTime When)
 // GetTrialsAsync).
 public readonly record struct TrialFilter(bool? AnalysisPerformed);
 
-// Session list/count filters. All are optional and combine with AND. Since is on CreatedAt (null = no window).
+// Session list/count filters. All are optional and combine with AND. Since is on FirstEventAt, the earliest event time (null = no window).
 //
 // The four Require*Trial flags constrain a SINGLE trial: with several set, the session must contain at least one
 // trial satisfying all of them at once, not one trial per flag. RequireReachesTrial means at least one right-hand
@@ -100,48 +105,53 @@ public readonly record struct FiveDayReachStatus(
 
 public interface IAnimalDataStore
 {
+    // Every write records one event. It returns a conflict when the event is already stored with different
+    // content, and then changes nothing; derived values (carried-forward counts, an attempt's session, a row's
+    // day, a session's FirstEventAt) are corrected to what chronological ingestion gives.
     Task<bool> EnsureAnimalDatabaseAsync(string identifier, CancellationToken ct = default);
 
-    Task AddAnimalHistoryAsync(ApiAnimalStatus status, CancellationToken ct = default);
+    Task<WriteResult> AddAnimalHistoryAsync(ApiAnimalStatus status, EventIdentity evt, CancellationToken ct = default);
 
-    Task ApplySessionStartedAsync(string identifier, string sessionId, DateTime when,
+    Task<WriteResult> ApplySessionStartedAsync(string identifier, string sessionId, DateTime when,
         bool isAnalysisDeferred, CancellationToken ct = default);
 
-    // Applies the session-ended columns and returns the updated session's scalar summary. Null only when the
-    // database can't be ensured.
-    Task<SessionSummaryDto?> ApplySessionEndedAsync(string identifier, string sessionId, DateTime when,
-        int captureTrialCount, int analysisTrialCount, int failedTrialCount, CancellationToken ct = default);
+    // Applies the session-ended columns and returns the updated session's scalar summary. Summary is null only
+    // when the database can't be ensured.
+    Task<(SessionSummaryDto? Summary, string? Conflict)> ApplySessionEndedAsync(string identifier, string sessionId,
+        DateTime when, int captureTrialCount, int analysisTrialCount, int failedTrialCount,
+        CancellationToken ct = default);
 
-    Task ApplyBatchAnalysisStartedAsync(string identifier, string sessionId, string batchId,
+    Task<WriteResult> ApplyBatchAnalysisStartedAsync(string identifier, string sessionId, string batchId,
         DateTime when, int analysisTrialCount, CancellationToken ct = default);
 
-    Task ApplyBatchAnalysisEndedAsync(string identifier, string sessionId, string batchId,
+    Task<WriteResult> ApplyBatchAnalysisEndedAsync(string identifier, string sessionId, string batchId,
         DateTime when, int analysisTrialCount, int failedTrialCount, CancellationToken ct = default);
 
-    Task ApplyTrialEventAsync(string identifier, ApiEventKind kind, TrialEventValues values,
+    Task<WriteResult> ApplyTrialEventAsync(string identifier, ApiEventKind kind, TrialEventValues values,
         CancellationToken ct = default);
 
-    // AutoClampEngaged always opens a new attempt. The other three apply to the session's latest attempt while it is
-    // still open; with none open they start a partial attempt rather than being dropped.
-    Task ApplyAutoClampEventAsync(string identifier, ApiEventKind kind, AutoClampEventValues values,
+    // AutoClampEngaged finds or creates the attempt it identifies. A closing event goes to the attempt its key
+    // names (merging a partial attempt live built from the same closing events), or with no key to the attempt
+    // open at its position; with none it starts a partial attempt rather than being dropped.
+    Task<WriteResult> ApplyAutoClampEventAsync(string identifier, ApiEventKind kind, AutoClampEventValues values,
         CancellationToken ct = default);
 
-    // Writes the trial's whole intertrial analysis: the result row plus its three reach lists. A re-delivery
-    // for the same trial replaces the previous result outright (see the implementation for why that delete is
-    // hard rather than soft).
-    Task ReplaceIntertrialResultAsync(string identifier, string sessionId, int trialId, string? batchId,
-        IntertrialResponse responseData, CancellationToken ct = default);
+    // Writes the trial's whole intertrial analysis: the result row plus its three reach lists. A response later
+    // in event order replaces the previous result outright (see the implementation for why that delete is hard
+    // rather than soft); the same response again, or an earlier one, changes nothing.
+    Task<WriteResult> ReplaceIntertrialResultAsync(string identifier, string sessionId, int trialId, string? batchId,
+        IntertrialResponse responseData, EventIdentity evt, CancellationToken ct = default);
 
-    Task AddReachStatusIfChangedAsync(string identifier, ApiReachStatus total, ApiReachStatus day,
-        DateOnly? dayValue, CancellationToken ct = default);
+    Task<WriteResult> AddReachStatusIfChangedAsync(string identifier, ApiReachStatus total, ApiReachStatus day,
+        DateOnly? dayValue, EventIdentity evt, CancellationToken ct = default);
 
     // A single-column update to one of the reach-status tables (a *CountChanged event). `count` is the new
-    // absolute value for that column; the row's other counts are carried forward from the most recent row. For
-    // Day scope, `day` is the attribution day (the newer of the latest DayPath and DayStarted days) — a change
+    // absolute value for that column; the row's other counts are carried forward from the row before the event.
+    // For Day scope, `day` is the attribution day (the newer of the latest DayPath and DayStarted days) — a change
     // in it is a rollover, so the new day's other columns start at zero instead of carrying forward. Ignored for
     // Total scope.
-    Task ApplyReachCountChangeAsync(string identifier, ReachCountScope scope, ReachCountField field,
-        int count, DateOnly? day, CancellationToken ct = default);
+    Task<WriteResult> ApplyReachCountChangeAsync(string identifier, ReachCountScope scope, ReachCountField field,
+        int count, DateOnly? day, EventIdentity evt, CancellationToken ct = default);
 
     // --- Read side (REST query API) -----------------------------------------------------------------
     // All reads follow read-without-create: an animal with no database yet simply has no data (empty/absent),
@@ -215,11 +225,31 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
     private readonly ConcurrentDictionary<string, bool> _initialized = new();
 
-    // Last-written reach status per animal, so the repeated systemStatus stream does not hit the database on
-    // every message. Purely a performance cache — it tracks nothing but the newest row's values.
-    private readonly ConcurrentDictionary<string, ReachStatusCache> _reachStatus = new();
+    // A historical load and live ingestion write in the same process. Each write's identity check, baseline read
+    // and repair must not interleave with another write for the same animal, so every public write holds the
+    // animal's gate for its whole body. SemaphoreSlim is not reentrant: inside a gate only
+    // EnsureAnimalDatabaseCoreAsync may be called, never the gated public EnsureAnimalDatabaseAsync.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _writeGates = new();
 
-    public async Task<bool> EnsureAnimalDatabaseAsync(string identifier, CancellationToken ct = default)
+    private async Task<T> WriteAsync<T>(string identifier, Func<Task<T>> write, CancellationToken ct)
+    {
+        var gate = _writeGates.GetOrAdd(identifier, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await write();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public Task<bool> EnsureAnimalDatabaseAsync(string identifier, CancellationToken ct = default) =>
+        WriteAsync(identifier, () => EnsureAnimalDatabaseCoreAsync(identifier, ct), ct);
+
+    // Assumes the animal's write gate is held.
+    private async Task<bool> EnsureAnimalDatabaseCoreAsync(string identifier, CancellationToken ct)
     {
         if (!SqliteStorage.IsValidIdentifier(identifier))
         {
@@ -246,197 +276,358 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         return true;
     }
 
-    public async Task AddAnimalHistoryAsync(ApiAnimalStatus status, CancellationToken ct = default)
+    public Task<WriteResult> AddAnimalHistoryAsync(ApiAnimalStatus status, EventIdentity evt,
+        CancellationToken ct = default) => WriteAsync(status.Identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(status.Identifier, ct))
-            return;
+        if (!await EnsureAnimalDatabaseCoreAsync(status.Identifier, ct))
+            return WriteResult.Ok;
 
         await using var db = factory.Create(status.Identifier);
+        var conflicts = new List<string>();
 
-        db.AnimalHistory.Add(new Entities.AnimalHistory
+        var existing = await db.AnimalHistory.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(h => h.OccurredAt == evt.OccurredAt && h.EventIndex == evt.EventIndex, ct);
+
+        if (existing is not null)
         {
-            Identifier = status.Identifier,
-            Name = status.Name ?? "",
-            DcsSendX = status.DcsSendX,
-            DcsSendY = status.DcsSendY,
-            DcsSendZ = status.DcsSendZ,
-            TargetYLimit = status.TargetYLimit
-        });
+            Conflicts.Compare(conflicts, "AnimalHistory", evt, nameof(existing.Name), existing.Name, status.Name ?? "");
+            Conflicts.Compare(conflicts, "AnimalHistory", evt, nameof(existing.DcsSendX), existing.DcsSendX, status.DcsSendX);
+            Conflicts.Compare(conflicts, "AnimalHistory", evt, nameof(existing.DcsSendY), existing.DcsSendY, status.DcsSendY);
+            Conflicts.Compare(conflicts, "AnimalHistory", evt, nameof(existing.DcsSendZ), existing.DcsSendZ, status.DcsSendZ);
+            Conflicts.Compare(conflicts, "AnimalHistory", evt, nameof(existing.TargetYLimit),
+                existing.TargetYLimit, status.TargetYLimit);
+        }
+        else
+        {
+            db.AnimalHistory.Add(new Entities.AnimalHistory
+            {
+                Identifier = status.Identifier,
+                Name = status.Name ?? "",
+                DcsSendX = status.DcsSendX,
+                DcsSendY = status.DcsSendY,
+                DcsSendZ = status.DcsSendZ,
+                TargetYLimit = status.TargetYLimit,
+                OccurredAt = evt.OccurredAt,
+                EventIndex = evt.EventIndex
+            });
 
-        await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
+        }
 
-        // Keep the device-level registry's name current (from .animalSelected/.animalUpdated).
-        await deviceStore.SetAnimalNameAsync(status.Identifier, status.Name ?? "", ct);
-    }
+        // The registry name is derived: the name on the latest history row in event order. For an identity
+        // already recorded this is a no-op, unless an earlier run stopped between the two writes; then it repairs
+        // the registry.
+        var latest = await db.AnimalHistory.AsNoTracking()
+            .OrderByDescending(h => h.OccurredAt).ThenByDescending(h => h.EventIndex).ThenByDescending(h => h.Id)
+            .FirstOrDefaultAsync(ct);
+
+        if (latest is not null)
+            await deviceStore.SetAnimalNameAsync(status.Identifier, latest.Name,
+                new EventIdentity(latest.OccurredAt, latest.EventIndex), ct);
+
+        return WriteResult.From(conflicts);
+    }, ct);
 
     // --- Session ------------------------------------------------------------------------------------
+    //
+    // Session, batch and trial columns are later-wins field families (see Compare): a replayed day must not undo a
+    // later value, and in live arrival order the rules reduce to plain overwrites.
 
-    public async Task ApplySessionStartedAsync(string identifier, string sessionId, DateTime when,
-        bool isAnalysisDeferred, CancellationToken ct = default)
+    public Task<WriteResult> ApplySessionStartedAsync(string identifier, string sessionId, DateTime when,
+        bool isAnalysisDeferred, CancellationToken ct = default) => WriteAsync(identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
+        if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+            return WriteResult.Ok;
 
         await using var db = factory.Create(identifier);
+        var conflicts = new List<string>();
 
-        var session = await EnsureSessionAsync(db, sessionId, ct);
-        session.StartedAt = when;
-        session.IsAnalysisDeferred = isAnalysisDeferred;
+        var session = await EnsureSessionAsync(db, sessionId, when, ct);
 
-        await db.SaveChangesAsync(ct);
-    }
+        switch (Compare(session.StartedAt, when))
+        {
+            case Order.Newer:
+                session.StartedAt = when;
+                session.IsAnalysisDeferred = isAnalysisDeferred;
+                break;
 
-    public async Task<SessionSummaryDto?> ApplySessionEndedAsync(string identifier, string sessionId, DateTime when,
-        int captureTrialCount, int analysisTrialCount, int failedTrialCount, CancellationToken ct = default)
+            case Order.Same:
+                Conflicts.Compare(conflicts, "Session", sessionId, nameof(session.IsAnalysisDeferred),
+                    session.IsAnalysisDeferred, isAnalysisDeferred);
+                break;
+        }
+
+        if (conflicts.Count == 0)
+            await db.SaveChangesAsync(ct);
+
+        return WriteResult.From(conflicts);
+    }, ct);
+
+    public Task<(SessionSummaryDto? Summary, string? Conflict)> ApplySessionEndedAsync(string identifier,
+        string sessionId, DateTime when, int captureTrialCount, int analysisTrialCount, int failedTrialCount,
+        CancellationToken ct = default) => WriteAsync<(SessionSummaryDto?, string?)>(identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return null;
+        if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+            return (null, null);
 
         await using var db = factory.Create(identifier);
+        var conflicts = new List<string>();
 
-        var session = await EnsureSessionAsync(db, sessionId, ct);
-        session.EndedAt = when;
-        session.CaptureTrialCount = captureTrialCount;
-        session.AnalysisTrialCount = analysisTrialCount;
-        session.FailedTrialCount = failedTrialCount;
+        var session = await EnsureSessionAsync(db, sessionId, when, ct);
 
-        await db.SaveChangesAsync(ct);
+        switch (Compare(session.EndedAt, when))
+        {
+            case Order.Newer:
+                session.EndedAt = when;
+                session.CaptureTrialCount = captureTrialCount;
+                session.AnalysisTrialCount = analysisTrialCount;
+                session.FailedTrialCount = failedTrialCount;
+                break;
 
-        return new SessionSummaryDto(session.Identifier, session.StartedAt, session.EndedAt,
+            case Order.Same:
+                Conflicts.Compare(conflicts, "Session", sessionId, nameof(session.CaptureTrialCount),
+                    session.CaptureTrialCount, captureTrialCount);
+                Conflicts.Compare(conflicts, "Session", sessionId, nameof(session.AnalysisTrialCount),
+                    session.AnalysisTrialCount, analysisTrialCount);
+                Conflicts.Compare(conflicts, "Session", sessionId, nameof(session.FailedTrialCount),
+                    session.FailedTrialCount, failedTrialCount);
+                break;
+        }
+
+        if (conflicts.Count == 0)
+            await db.SaveChangesAsync(ct);
+
+        return (new SessionSummaryDto(session.Identifier, session.StartedAt, session.EndedAt,
             session.IsAnalysisDeferred, session.CaptureTrialCount, session.AnalysisTrialCount,
-            session.FailedTrialCount);
-    }
+            session.FailedTrialCount), WriteResult.From(conflicts).Conflict);
+    }, ct);
 
     // --- Batch analysis -----------------------------------------------------------------------------
 
-    public async Task ApplyBatchAnalysisStartedAsync(string identifier, string sessionId, string batchId,
-        DateTime when, int analysisTrialCount, CancellationToken ct = default)
+    public Task<WriteResult> ApplyBatchAnalysisStartedAsync(string identifier, string sessionId, string batchId,
+        DateTime when, int analysisTrialCount, CancellationToken ct = default) => WriteAsync(identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
+        if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+            return WriteResult.Ok;
 
         await using var db = factory.Create(identifier);
+        var conflicts = new List<string>();
 
-        var session = await EnsureSessionAsync(db, sessionId, ct);
+        var session = await EnsureSessionAsync(db, sessionId, when, ct);
         var batch = await EnsureBatchAsync(db, session, batchId, ct);
 
-        batch.StartedAt = when;
-        batch.AnalysisTrialCount = analysisTrialCount;
+        // The batchAnalysisEnded count is authoritative and always later, so Started writes the count only while
+        // no Ended has been recorded.
+        switch (Compare(batch.StartedAt, when))
+        {
+            case Order.Newer:
+                batch.StartedAt = when;
+                if (batch.EndedAt is null)
+                    batch.AnalysisTrialCount = analysisTrialCount;
+                break;
 
-        await db.SaveChangesAsync(ct);
-    }
+            case Order.Same when batch.EndedAt is null:
+                Conflicts.Compare(conflicts, "BatchAnalysis", batchId, nameof(batch.AnalysisTrialCount),
+                    batch.AnalysisTrialCount, analysisTrialCount);
+                break;
+        }
 
-    public async Task ApplyBatchAnalysisEndedAsync(string identifier, string sessionId, string batchId,
-        DateTime when, int analysisTrialCount, int failedTrialCount, CancellationToken ct = default)
+        if (conflicts.Count == 0)
+            await db.SaveChangesAsync(ct);
+
+        return WriteResult.From(conflicts);
+    }, ct);
+
+    public Task<WriteResult> ApplyBatchAnalysisEndedAsync(string identifier, string sessionId, string batchId,
+        DateTime when, int analysisTrialCount, int failedTrialCount, CancellationToken ct = default) =>
+        WriteAsync(identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
+        if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+            return WriteResult.Ok;
 
         await using var db = factory.Create(identifier);
+        var conflicts = new List<string>();
 
-        var session = await EnsureSessionAsync(db, sessionId, ct);
+        var session = await EnsureSessionAsync(db, sessionId, when, ct);
         var batch = await EnsureBatchAsync(db, session, batchId, ct);
 
-        batch.EndedAt = when;
-        batch.AnalysisTrialCount = analysisTrialCount;   // Ended repeats it and is authoritative
-        batch.FailedTrialCount = failedTrialCount;
+        switch (Compare(batch.EndedAt, when))
+        {
+            case Order.Newer:
+                batch.EndedAt = when;
+                batch.AnalysisTrialCount = analysisTrialCount;   // Ended repeats it and is authoritative
+                batch.FailedTrialCount = failedTrialCount;
+                break;
 
-        await db.SaveChangesAsync(ct);
-    }
+            case Order.Same:
+                Conflicts.Compare(conflicts, "BatchAnalysis", batchId, nameof(batch.AnalysisTrialCount),
+                    batch.AnalysisTrialCount, analysisTrialCount);
+                Conflicts.Compare(conflicts, "BatchAnalysis", batchId, nameof(batch.FailedTrialCount),
+                    batch.FailedTrialCount, failedTrialCount);
+                break;
+        }
+
+        if (conflicts.Count == 0)
+            await db.SaveChangesAsync(ct);
+
+        return WriteResult.From(conflicts);
+    }, ct);
 
     // --- Trial --------------------------------------------------------------------------------------
 
-    public async Task ApplyTrialEventAsync(string identifier, ApiEventKind kind, TrialEventValues values,
-        CancellationToken ct = default)
+    public Task<WriteResult> ApplyTrialEventAsync(string identifier, ApiEventKind kind, TrialEventValues values,
+        CancellationToken ct = default) => WriteAsync(identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
+        if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+            return WriteResult.Ok;
 
         await using var db = factory.Create(identifier);
+        var conflicts = new List<string>();
+        var when = values.When;
+        var key = $"({values.SessionId}, {values.TrialId})";
 
-        var trial = await EnsureTrialForEventAsync(db, values.SessionId, values.TrialId, values.BatchId, ct);
+        var trial = await EnsureTrialForEventAsync(db, values.SessionId, values.TrialId, values.BatchId, when,
+            conflicts, ct);
+
+        // A time-only family: newer writes, older and equal (the same event) write nothing.
+        void Time(DateTime? stored, Action<DateTime> set)
+        {
+            if (Compare(stored, when) == Order.Newer)
+                set(when);
+        }
+
+        // A family of a time and a value: newer writes both, an equal time with a different value is a conflict.
+        void Family<T>(DateTime? stored, T storedValue, T value, string field, Action set)
+        {
+            switch (Compare(stored, when))
+            {
+                case Order.Newer:
+                    set();
+                    break;
+                case Order.Same:
+                    Conflicts.Compare(conflicts, "Trial", key, field, storedValue, value);
+                    break;
+            }
+        }
+
+        // First-seen wins: these may fire more than once, and the earliest sighting is the one that counts --
+        // even when a load supplies it after a later one.
+        static bool Earlier(DateTime? stored, DateTime when) => stored is null || when < stored;
 
         switch (kind)
         {
             case ApiEventKind.TrialStarted:
-                trial.StartedAt = values.When;
-                trial.Reason = values.Reason;
+                Family(trial.StartedAt, trial.Reason, values.Reason, nameof(trial.Reason),
+                    () => { trial.StartedAt = when; trial.Reason = values.Reason; });
                 break;
 
             case ApiEventKind.TrialPelletPresented:
-                trial.PelletPresentedAt = values.When;
+                Time(trial.PelletPresentedAt, w => trial.PelletPresentedAt = w);
                 break;
 
             case ApiEventKind.TrialCaptureEnded:
-                trial.CaptureEndedAt = values.When;
+                Time(trial.CaptureEndedAt, w => trial.CaptureEndedAt = w);
                 break;
 
             case ApiEventKind.TrialEnded:
-                trial.EndedAt = values.When;
-                trial.Result = values.Result;
+                Family(trial.EndedAt, trial.Result, values.Result, nameof(trial.Result),
+                    () => { trial.EndedAt = when; trial.Result = values.Result; });
                 break;
 
-            // First-seen wins: these may fire more than once, and the first sighting is the one that counts.
             case ApiEventKind.TrialPelletSeen:
-                trial.PelletSeenAt ??= values.When;
+                if (Earlier(trial.PelletSeenAt, when)) trial.PelletSeenAt = when;
                 break;
 
             case ApiEventKind.TrialAnimalSeen:
-                trial.AnimalSeenAt ??= values.When;
+                if (Earlier(trial.AnimalSeenAt, when)) trial.AnimalSeenAt = when;
                 break;
 
             case ApiEventKind.TrialRightHandSeen:
-                trial.RightHandSeenAt ??= values.When;
+                if (Earlier(trial.RightHandSeenAt, when)) trial.RightHandSeenAt = when;
                 break;
 
             // Record only what we see: an *Error sets ONLY its own column. The API docs say an error implies
             // its non-error counterpart, but that inference belongs to consumers, not to this capture layer.
+            // The error columns store no time of their own, so each has a provenance column to compare against.
             case ApiEventKind.IntertrialSegmentationBegin:
-                trial.IntertrialSegmentationBeginAt = values.When;
+                Time(trial.IntertrialSegmentationBeginAt, w => trial.IntertrialSegmentationBeginAt = w);
                 break;
 
             case ApiEventKind.IntertrialSegmentationEnd:
-                trial.IntertrialSegmentationEndAt = values.When;
+                Time(trial.IntertrialSegmentationEndAt, w => trial.IntertrialSegmentationEndAt = w);
                 break;
 
             case ApiEventKind.IntertrialSegmentationError:
-                trial.IntertrialSegmentationError = values.Error;
+                Family(trial.IntertrialSegmentationErrorAt, trial.IntertrialSegmentationError, values.Error,
+                    nameof(trial.IntertrialSegmentationError), () =>
+                    {
+                        trial.IntertrialSegmentationError = values.Error;
+                        trial.IntertrialSegmentationErrorAt = when;
+                    });
                 break;
 
             case ApiEventKind.IntertrialSegmentationSave:
-                trial.IntertrialSegmentationSaveAt = values.When;
-                trial.IntertrialSegmentationSaveLocation = values.Location;
+                Family(trial.IntertrialSegmentationSaveAt, trial.IntertrialSegmentationSaveLocation, values.Location,
+                    nameof(trial.IntertrialSegmentationSaveLocation), () =>
+                    {
+                        trial.IntertrialSegmentationSaveAt = when;
+                        trial.IntertrialSegmentationSaveLocation = values.Location;
+                    });
                 break;
 
             case ApiEventKind.IntertrialSegmentationSaveError:
-                trial.IntertrialSegmentationSaveError = values.Error;
+                Family(trial.IntertrialSegmentationSaveErrorAt, trial.IntertrialSegmentationSaveError, values.Error,
+                    nameof(trial.IntertrialSegmentationSaveError), () =>
+                    {
+                        trial.IntertrialSegmentationSaveError = values.Error;
+                        trial.IntertrialSegmentationSaveErrorAt = when;
+                    });
                 break;
 
             case ApiEventKind.IntertrialDetectionBegin:
-                trial.IntertrialDetectionBeginAt = values.When;
+                Time(trial.IntertrialDetectionBeginAt, w => trial.IntertrialDetectionBeginAt = w);
                 break;
 
             case ApiEventKind.IntertrialDetectionEnd:
-                trial.IntertrialDetectionEndAt = values.When;
+                Time(trial.IntertrialDetectionEndAt, w => trial.IntertrialDetectionEndAt = w);
                 break;
 
             case ApiEventKind.IntertrialDetectionError:
-                trial.IntertrialDetectionError = values.Error;
+                Family(trial.IntertrialDetectionErrorAt, trial.IntertrialDetectionError, values.Error,
+                    nameof(trial.IntertrialDetectionError), () =>
+                    {
+                        trial.IntertrialDetectionError = values.Error;
+                        trial.IntertrialDetectionErrorAt = when;
+                    });
                 break;
 
             case ApiEventKind.IntertrialDetectionSave:
-                trial.IntertrialDetectionSaveAt = values.When;
-                trial.IntertrialDetectionSaveLocation = values.Location;
+                Family(trial.IntertrialDetectionSaveAt, trial.IntertrialDetectionSaveLocation, values.Location,
+                    nameof(trial.IntertrialDetectionSaveLocation), () =>
+                    {
+                        trial.IntertrialDetectionSaveAt = when;
+                        trial.IntertrialDetectionSaveLocation = values.Location;
+                    });
                 break;
 
             case ApiEventKind.IntertrialDetectionSaveError:
-                trial.IntertrialDetectionSaveError = values.Error;
+                Family(trial.IntertrialDetectionSaveErrorAt, trial.IntertrialDetectionSaveError, values.Error,
+                    nameof(trial.IntertrialDetectionSaveError), () =>
+                    {
+                        trial.IntertrialDetectionSaveError = values.Error;
+                        trial.IntertrialDetectionSaveErrorAt = when;
+                    });
                 break;
 
-            // Last-seen wins. The docs allow multiple per trial, but in practice this is very nearly
-            // impossible, so a single overwriting column is enough.
+            // Later wins. The docs allow multiple per trial, but in practice this is very nearly impossible, so a
+            // single column is enough -- and comparing times alone is exact.
             case ApiEventKind.IntertrialPelletShift:
-                trial.IntertrialPelletShift = values.PelletShiftJson;
+                Family(trial.IntertrialPelletShiftAt, trial.IntertrialPelletShift, values.PelletShiftJson,
+                    nameof(trial.IntertrialPelletShift), () =>
+                    {
+                        trial.IntertrialPelletShift = values.PelletShiftJson;
+                        trial.IntertrialPelletShiftAt = when;
+                    });
                 break;
 
             default:
@@ -444,95 +635,278 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
                 break;
         }
 
-        await db.SaveChangesAsync(ct);
-    }
+        if (conflicts.Count == 0)
+            await db.SaveChangesAsync(ct);
 
-    public async Task ApplyAutoClampEventAsync(string identifier, ApiEventKind kind, AutoClampEventValues values,
-        CancellationToken ct = default)
+        return WriteResult.From(conflicts);
+    }, ct);
+
+    public Task<WriteResult> ApplyAutoClampEventAsync(string identifier, ApiEventKind kind,
+        AutoClampEventValues values, CancellationToken ct = default)
     {
         if (kind is not (ApiEventKind.AutoClampEngaged or ApiEventKind.AutoClampPlayReleaseTone
             or ApiEventKind.AutoClampPreDisengage or ApiEventKind.AutoClampDisengaged))
         {
             LogUnhandledAutoClampEvent(kind);
-            return;
+            return Task.FromResult(WriteResult.Ok);
         }
 
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
-
-        await using var db = factory.Create(identifier);
-
-        var session = string.IsNullOrWhiteSpace(values.SessionId)
-            ? null
-            : await EnsureSessionAsync(db, values.SessionId, ct);
-
-        var attempt = kind == ApiEventKind.AutoClampEngaged
-            ? null
-            : await FindOpenAutoClampAttemptAsync(db, session, ct);
-
-        if (attempt is null)
+        return WriteAsync(identifier, async () =>
         {
-            if (kind != ApiEventKind.AutoClampEngaged)
-                LogAutoClampEventWithoutOpenAttempt(kind, values.SessionId);
+            if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+                return WriteResult.Ok;
 
-            attempt = new Entities.AutoClampAttempt { Session = session };
-            db.AutoClampAttempts.Add(attempt);
-        }
+            await using var db = factory.Create(identifier);
+            var conflicts = new List<string>();
+            var when = values.When;
+
+            var session = string.IsNullOrWhiteSpace(values.SessionId)
+                ? null
+                : await EnsureSessionAsync(db, values.SessionId, when, ct);
+
+            // Engaged opens the attempt it identifies; a closing event goes to the attempt its context says is
+            // open (the key), or, with no key, to the attempt open at its position. Failing that, it may be the
+            // first event of a partial attempt already recorded under another session (live had the session
+            // wrong), which it identifies.
+            var attempt = kind == ApiEventKind.AutoClampEngaged ? await FindAttemptAsync(db, values.Event, ct)
+                : values.Attempt is { } key ? await FindAttemptAsync(db, key, ct)
+                : await FindOpenAutoClampAttemptAsync(db, session, values.Event, ct)
+                    ?? await FindAttemptAsync(db, values.Event, ct);
+
+            if (attempt is { DeletedAt: not null })
+            {
+                LogAutoClampAttemptDeleted(kind, attempt.Id);
+                return WriteResult.Ok;
+            }
+
+            if (attempt is null)
+            {
+                if (kind != ApiEventKind.AutoClampEngaged)
+                    LogAutoClampEventWithoutOpenAttempt(kind, values.SessionId);
+
+                var id = kind == ApiEventKind.AutoClampEngaged ? values.Event : values.Attempt ?? values.Event;
+                attempt = new Entities.AutoClampAttempt
+                {
+                    Session = session, OccurredAt = id.OccurredAt, EventIndex = id.EventIndex
+                };
+                db.AutoClampAttempts.Add(attempt);
+            }
+            else if (values.SessionKnown && !SameSession(attempt, session))
+            {
+                // The session is derived from context. A known context -- "no session" included -- corrects it;
+                // an unknown one leaves it.
+                attempt.Session = session;
+                if (session is null)
+                    attempt.SessionId = null;
+            }
+
+            // Live missed this attempt's Engaged and built a partial attempt from its closing events, identified
+            // by the first of them. Fold it into the keyed attempt and soft-delete it: the one row a load removes.
+            if (kind != ApiEventKind.AutoClampEngaged && values.Attempt is not null)
+            {
+                var partial = await FindAttemptAsync(db, values.Event, ct);
+                if (partial is not null && !ReferenceEquals(partial, attempt) && partial.EngagedAt is null
+                    && partial.DeletedAt is null)
+                {
+                    MergePartial(attempt, partial, conflicts);
+                    db.Remove(partial);
+                }
+            }
+
+            ApplyAutoClampColumns(kind, attempt, values, conflicts);
+
+            await db.SaveChangesAsync(ct);
+            return WriteResult.From(conflicts);
+        }, ct);
+    }
+
+    private static bool SameSession(Entities.AutoClampAttempt attempt, Entities.Session? session) =>
+        session is null ? attempt.SessionId is null : !IsUnsaved(session) && attempt.SessionId == session.Id;
+
+    private static string AttemptKey(Entities.AutoClampAttempt a) => $"({a.OccurredAt:O}, {a.EventIndex})";
+
+    // Tone and pre-disengage are earliest-wins; Disengaged overwrites. An equal time with a different value is a
+    // conflict that keeps the stored value.
+    private static void ApplyAutoClampColumns(ApiEventKind kind, Entities.AutoClampAttempt attempt,
+        AutoClampEventValues values, List<string> conflicts)
+    {
+        var when = values.When;
+        var key = AttemptKey(attempt);
 
         switch (kind)
         {
             case ApiEventKind.AutoClampEngaged:
-                attempt.EngagedAt = values.When;
-                attempt.EngagedIntensity = values.Intensity;
+                if (attempt.EngagedAt is null)
+                {
+                    attempt.EngagedAt = when;
+                    attempt.EngagedIntensity = values.Intensity;
+                }
+                else if (attempt.EngagedAt == when)
+                {
+                    Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(attempt.EngagedIntensity),
+                        attempt.EngagedIntensity, values.Intensity);
+                }
                 break;
 
-            case ApiEventKind.AutoClampPlayReleaseTone when attempt.ReleaseTonePlayedAt is null:
-                attempt.ReleaseTonePlayedAt = values.When;
-                attempt.ReleaseToneFrequency = values.Frequency;
-                attempt.ReleaseToneDuration = values.Duration;
+            case ApiEventKind.AutoClampPlayReleaseTone:
+                if (attempt.ReleaseTonePlayedAt is null || when < attempt.ReleaseTonePlayedAt)
+                {
+                    attempt.ReleaseTonePlayedAt = when;
+                    attempt.ReleaseToneFrequency = values.Frequency;
+                    attempt.ReleaseToneDuration = values.Duration;
+                }
+                else if (attempt.ReleaseTonePlayedAt == when)
+                {
+                    Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(attempt.ReleaseToneFrequency),
+                        attempt.ReleaseToneFrequency, values.Frequency);
+                    Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(attempt.ReleaseToneDuration),
+                        attempt.ReleaseToneDuration, values.Duration);
+                }
                 break;
 
-            case ApiEventKind.AutoClampPreDisengage when attempt.PreDisengagedAt is null:
-                attempt.PreDisengagedAt = values.When;
-                attempt.PreDisengageIntensity = values.Intensity;
+            case ApiEventKind.AutoClampPreDisengage:
+                if (attempt.PreDisengagedAt is null || when < attempt.PreDisengagedAt)
+                {
+                    attempt.PreDisengagedAt = when;
+                    attempt.PreDisengageIntensity = values.Intensity;
+                }
+                else if (attempt.PreDisengagedAt == when)
+                {
+                    Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(attempt.PreDisengageIntensity),
+                        attempt.PreDisengageIntensity, values.Intensity);
+                }
                 break;
 
             case ApiEventKind.AutoClampDisengaged:
-                attempt.DisengagedAt = values.When;
-                attempt.DisengagedIntensity = values.Intensity;
+                if (attempt.DisengagedAt == when)
+                {
+                    Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(attempt.DisengagedIntensity),
+                        attempt.DisengagedIntensity, values.Intensity);
+                }
+                else
+                {
+                    attempt.DisengagedAt = when;
+                    attempt.DisengagedIntensity = values.Intensity;
+                }
                 break;
         }
+    }
 
-        await db.SaveChangesAsync(ct);
+    // The partial's columns fill whatever the keyed attempt lacks; a column both hold with different values is a
+    // conflict that keeps the keyed value.
+    private static void MergePartial(Entities.AutoClampAttempt keyed, Entities.AutoClampAttempt partial,
+        List<string> conflicts)
+    {
+        var key = AttemptKey(keyed);
+
+        if (partial.ReleaseTonePlayedAt is not null)
+        {
+            if (keyed.ReleaseTonePlayedAt is null)
+            {
+                keyed.ReleaseTonePlayedAt = partial.ReleaseTonePlayedAt;
+                keyed.ReleaseToneFrequency = partial.ReleaseToneFrequency;
+                keyed.ReleaseToneDuration = partial.ReleaseToneDuration;
+            }
+            else
+            {
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.ReleaseTonePlayedAt),
+                    keyed.ReleaseTonePlayedAt, partial.ReleaseTonePlayedAt);
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.ReleaseToneFrequency),
+                    keyed.ReleaseToneFrequency, partial.ReleaseToneFrequency);
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.ReleaseToneDuration),
+                    keyed.ReleaseToneDuration, partial.ReleaseToneDuration);
+            }
+        }
+
+        if (partial.PreDisengagedAt is not null)
+        {
+            if (keyed.PreDisengagedAt is null)
+            {
+                keyed.PreDisengagedAt = partial.PreDisengagedAt;
+                keyed.PreDisengageIntensity = partial.PreDisengageIntensity;
+            }
+            else
+            {
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.PreDisengagedAt),
+                    keyed.PreDisengagedAt, partial.PreDisengagedAt);
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.PreDisengageIntensity),
+                    keyed.PreDisengageIntensity, partial.PreDisengageIntensity);
+            }
+        }
+
+        if (partial.DisengagedAt is not null)
+        {
+            if (keyed.DisengagedAt is null)
+            {
+                keyed.DisengagedAt = partial.DisengagedAt;
+                keyed.DisengagedIntensity = partial.DisengagedIntensity;
+            }
+            else
+            {
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.DisengagedAt),
+                    keyed.DisengagedAt, partial.DisengagedAt);
+                Conflicts.Compare(conflicts, "AutoClampAttempt", key, nameof(keyed.DisengagedIntensity),
+                    keyed.DisengagedIntensity, partial.DisengagedIntensity);
+            }
+        }
     }
 
     // --- Intertrial result --------------------------------------------------------------------------
 
-    public async Task ReplaceIntertrialResultAsync(string identifier, string sessionId, int trialId,
-        string? batchId, IntertrialResponse responseData, CancellationToken ct = default)
+    public Task<WriteResult> ReplaceIntertrialResultAsync(string identifier, string sessionId, int trialId,
+        string? batchId, IntertrialResponse responseData, EventIdentity evt, CancellationToken ct = default) =>
+        WriteAsync(identifier, async () =>
     {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
+        if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+            return WriteResult.Ok;
 
         await using var db = factory.Create(identifier);
+        var conflicts = new List<string>();
 
-        var trial = await EnsureTrialForEventAsync(db, sessionId, trialId, batchId, ct);
+        var trial = await EnsureTrialForEventAsync(db, sessionId, trialId, batchId, evt.OccurredAt, conflicts, ct);
 
-        // intertrialResponse carries the trial's whole analysis, so a re-delivery replaces rather than appends.
         // A trial we just created has no result to replace (and no Id to query by yet).
-        var existingId = trial.Id == 0
+        var existing = trial.Id == 0
             ? null
             : await db.IntertrialResults.IgnoreQueryFilters()
-                .Where(r => r.TrialId == trial.Id).Select(r => (int?)r.Id).FirstOrDefaultAsync(ct);
+                .Where(r => r.TrialId == trial.Id)
+                .Select(r => new { r.Id, r.OccurredAt, r.EventIndex })
+                .FirstOrDefaultAsync(ct);
+
+        if (existing is not null && existing.OccurredAt == evt.OccurredAt && existing.EventIndex == evt.EventIndex)
+        {
+            var difference = await DescribeIntertrialDifferenceAsync(db, existing.Id, responseData, ct);
+            if (difference is not null)
+                conflicts.Add(Conflicts.Describe("IntertrialResult", $"({sessionId}, {trialId})", difference.Value.Field,
+                    difference.Value.Stored, difference.Value.Incoming));
+            else if (conflicts.Count == 0)
+                await db.SaveChangesAsync(ct);   // the session's FirstEventAt may still have moved
+
+            return WriteResult.From(conflicts);
+        }
+
+        // A result from a later response stays: an older response never replaces a newer one.
+        if (existing is not null && (existing.OccurredAt > evt.OccurredAt
+            || (existing.OccurredAt == evt.OccurredAt && existing.EventIndex > evt.EventIndex)))
+        {
+            if (conflicts.Count == 0)
+                await db.SaveChangesAsync(ct);
+            return WriteResult.From(conflicts);
+        }
+
+        if (conflicts.Count > 0)
+            return WriteResult.From(conflicts);
 
         // Null on the first write, so the common path keeps the implicit SaveChanges transaction it has today.
         // On a replacement the deletes and the insert below must commit together: ExecuteDeleteAsync commits
         // immediately, so without this an insert failure would leave the trial with NO result after its durable
         // one had already been destroyed. ExecuteDeleteAsync joins the ambient transaction automatically.
-        await using var tx = existingId is null ? null : await db.Database.BeginTransactionAsync(ct);
+        await using var tx = existing is null ? null : await db.Database.BeginTransactionAsync(ct);
 
-        if (existingId is { } id)
+        if (existing is not null)
         {
+            var id = existing.Id;
+
             // Hard delete, not Remove(): ApplyAudit turns a Remove of an ISoftDelete entity into a DeletedAt
             // stamp, and the unique index on TrialId counts those tombstones -- a soft-deleted result would
             // block the insert below. IgnoreQueryFilters above is load-bearing for the same reason: the row
@@ -553,6 +927,8 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         var result = new Entities.IntertrialResult
         {
             Trial = trial,   // navigation, so this works for a trial that is not saved yet
+            OccurredAt = evt.OccurredAt,
+            EventIndex = evt.EventIndex,
             RhMaxVpList = responseData.RhMaxVpList,
             FoodConsumed = responseData.FoodConsumed,
             SuccessfulReaches = responseData.SuccessfulReaches,
@@ -578,6 +954,93 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         if (tx is not null)
             await tx.CommitAsync(ct);
+
+        return WriteResult.Ok;
+    }, ct);
+
+    // The first difference between a stored result and a response for the same event, or null when they agree.
+    // Exact equality is right: both paths carry Python's round-trip float text, and SQLite and the JSON converter
+    // store doubles exactly.
+    private static async Task<(string Field, string? Stored, string? Incoming)?> DescribeIntertrialDifferenceAsync(
+        AnimalDbContext db, int resultId, IntertrialResponse response, CancellationToken ct)
+    {
+        var stored = await db.IntertrialResults.IgnoreQueryFilters().AsNoTracking()
+            .FirstAsync(r => r.Id == resultId, ct);
+
+        if (stored.FoodConsumed != response.FoodConsumed)
+            return (nameof(stored.FoodConsumed), Text(stored.FoodConsumed), Text(response.FoodConsumed));
+        if (stored.SuccessfulReaches != response.SuccessfulReaches)
+            return (nameof(stored.SuccessfulReaches), Text(stored.SuccessfulReaches), Text(response.SuccessfulReaches));
+        if (stored.TotalReaches != response.TotalReaches)
+            return (nameof(stored.TotalReaches), Text(stored.TotalReaches), Text(response.TotalReaches));
+        if (!SameVantagePoints(stored.RhMaxVpList, response.RhMaxVpList))
+            return (nameof(stored.RhMaxVpList), JsonSerializer.Serialize(stored.RhMaxVpList),
+                JsonSerializer.Serialize(response.RhMaxVpList));
+
+        var raw = await db.RawReachEvents.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.IntertrialResultId == resultId).OrderBy(r => r.Id).ToListAsync(ct);
+        var hand = await db.HandReachEvents.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.IntertrialResultId == resultId).OrderBy(r => r.Id).ToListAsync(ct);
+        var other = await db.OtherReachEvents.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.IntertrialResultId == resultId).OrderBy(r => r.Id).ToListAsync(ct);
+
+        return DescribeReachDifference("RawReachEvents", raw, response.ReachEvents)
+            ?? DescribeReachDifference("HandReachEvents", hand, response.HandEvents)
+            ?? DescribeReachDifference("OtherReachEvents", other, response.OtherEvents);
+
+        static string Text(int value) => value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static bool SameVantagePoints(IReadOnlyList<IReadOnlyList<double>?>? a,
+        IReadOnlyList<IReadOnlyList<double>?>? b)
+    {
+        if (a is null || b is null)
+            return a is null && b is null;
+        if (a.Count != b.Count)
+            return false;
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] is null || b[i] is null)
+            {
+                if (a[i] is not null || b[i] is not null)
+                    return false;
+                continue;
+            }
+
+            if (!a[i]!.SequenceEqual(b[i]!))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static (string Field, string? Stored, string? Incoming)? DescribeReachDifference<TReach>(string list,
+        IReadOnlyList<TReach> stored, IReadOnlyList<ReachEvent> incoming) where TReach : Entities.ReachEventBase
+    {
+        if (stored.Count != incoming.Count)
+            return ($"{list}.Count", stored.Count.ToString(CultureInfo.InvariantCulture),
+                incoming.Count.ToString(CultureInfo.InvariantCulture));
+
+        for (var i = 0; i < stored.Count; i++)
+        {
+            var s = stored[i];
+            var e = incoming[i];
+            var field =
+                s.Method != ReachEventMethod.ToCode(e.Method) ? nameof(s.Method)
+                : s.Outcome != ReachEventOutcome.ToCode(e.Outcome) ? nameof(s.Outcome)
+                : s.FirstFrame != e.Init ? nameof(s.FirstFrame)
+                : s.LastFrame != e.End ? nameof(s.LastFrame)
+                : s.MaxFrame != e.Max ? nameof(s.MaxFrame)
+                : s.DelaySincePresented != e.DelaySincePresented ? nameof(s.DelaySincePresented)
+                : null;
+
+            if (field is not null)
+                return ($"{list}[{i}].{field}", JsonSerializer.Serialize(s, JsonDefaults.CamelCase),
+                    JsonSerializer.Serialize(e, JsonDefaults.CamelCase));
+        }
+
+        return null;
     }
 
     // Parents are wired by NAVIGATION, never by id, so EF orders the inserts and the whole graph still lands in
@@ -586,6 +1049,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         where TReach : Entities.ReachEventBase, new() => new()
         {
             IntertrialResult = result,
+            OccurredAt = result.OccurredAt,
             Method = ReachEventMethod.ToCode(source.Method),
             Outcome = ReachEventOutcome.ToCode(source.Outcome),
             FirstFrame = source.Init,
@@ -655,7 +1119,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             {
                 Identifier = r.IntertrialResult!.Trial!.Identifier,
                 // Hand events have no TrialId column of their own; it comes through the result.
-                Dto = new ReachEventDto(r.Id, r.CreatedAt, r.IntertrialResult.TrialId, r.Method, r.Outcome,
+                Dto = new ReachEventDto(r.Id, r.OccurredAt, r.IntertrialResult.TrialId, r.Method, r.Outcome,
                     r.FirstFrame, r.LastFrame, r.MaxFrame, r.DelaySincePresented)
             })
             .ToListAsync(ct);
@@ -756,7 +1220,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
     private static IQueryable<T> FilteredReaches<T>(IQueryable<T> set, DateTime since, int[] methods,
         int[] outcomes) where T : Entities.ReachEventBase
     {
-        var q = set.Where(r => r.CreatedAt >= since);
+        var q = set.Where(r => r.OccurredAt >= since);
         if (methods.Length > 0) q = q.Where(r => methods.Contains(r.Method));
         if (outcomes.Length > 0) q = q.Where(r => outcomes.Contains(r.Outcome));
         return q;
@@ -764,17 +1228,17 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
     private static IQueryable<T> PageReaches<T>(IQueryable<T> q, PageRequest page)
         where T : Entities.ReachEventBase =>
-        q.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(page.Skip).Take(page.PageSize);
+        q.OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.Id).Skip(page.Skip).Take(page.PageSize);
 
     // Two projections rather than one: ReachEventDto.TrialId comes off RawReachEvent's own column, while the
     // other two tables have no such column and reach the trial through their result -- an extra join, which is
     // why RawReachEvent does not go through the generic one.
     private static readonly Expression<Func<Entities.RawReachEvent, ReachEventDto>> ProjectRawReach = r =>
-        new ReachEventDto(r.Id, r.CreatedAt, r.TrialId, r.Method, r.Outcome, r.FirstFrame, r.LastFrame,
+        new ReachEventDto(r.Id, r.OccurredAt, r.TrialId, r.Method, r.Outcome, r.FirstFrame, r.LastFrame,
             r.MaxFrame, r.DelaySincePresented);
 
     private static Expression<Func<T, ReachEventDto>> ProjectChildReach<T>() where T : Entities.ReachEventBase =>
-        r => new ReachEventDto(r.Id, r.CreatedAt, r.IntertrialResult!.TrialId, r.Method, r.Outcome,
+        r => new ReachEventDto(r.Id, r.OccurredAt, r.IntertrialResult!.TrialId, r.Method, r.Outcome,
             r.FirstFrame, r.LastFrame, r.MaxFrame, r.DelaySincePresented);
 
     public async Task<PagedResult<IntertrialResultRecordDto>> GetIntertrialResultsAsync(string identifier,
@@ -785,11 +1249,11 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         await using var db = factory.Create(identifier);
 
-        var q = db.IntertrialResults.AsNoTracking().Where(r => r.CreatedAt >= since);
+        var q = db.IntertrialResults.AsNoTracking().Where(r => r.OccurredAt >= since);
 
         var total = await q.CountAsync(ct);
 
-        var items = await q.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
+        var items = await q.OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
             .Skip(page.Skip).Take(page.PageSize)
             .Select(ProjectIntertrialResult).ToListAsync(ct);
 
@@ -803,11 +1267,11 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             return 0;
 
         await using var db = factory.Create(identifier);
-        return await db.IntertrialResults.AsNoTracking().Where(r => r.CreatedAt >= since).CountAsync(ct);
+        return await db.IntertrialResults.AsNoTracking().Where(r => r.OccurredAt >= since).CountAsync(ct);
     }
 
     private static readonly Expression<Func<Entities.IntertrialResult, IntertrialResultRecordDto>>
-        ProjectIntertrialResult = r => new IntertrialResultRecordDto(r.Id, r.CreatedAt,
+        ProjectIntertrialResult = r => new IntertrialResultRecordDto(r.Id, r.OccurredAt,
             r.Trial!.Session!.Identifier, r.Trial.Identifier,
             r.Trial.BatchAnalysis != null ? r.Trial.BatchAnalysis.Identifier : null,
             r.FoodConsumed, r.SuccessfulReaches, r.TotalReaches, r.RhMaxVpList);
@@ -844,13 +1308,14 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         return await FilteredSessions(db, filter).CountAsync(ct);
     }
 
-    // Shared filtered query behind GetSessionsAsync/CountSessionsAsync. Time window is on CreatedAt (always
-    // present) so a session first seen mid-stream (null StartedAt) is not dropped; no window returns all.
+    // Shared filtered query behind GetSessionsAsync/CountSessionsAsync. Time window is on FirstEventAt, the earliest
+    // event time (always present), so a session first seen mid-stream (null StartedAt) is not dropped; no window
+    // returns all.
     private static IQueryable<Entities.Session> FilteredSessions(AnimalDbContext db, SessionFilter filter)
     {
         var q = db.Sessions.AsNoTracking();
         if (filter.Since is { } s)
-            q = q.Where(x => x.CreatedAt >= s);
+            q = q.Where(x => x.FirstEventAt >= s);
         if (filter.IsAnalysisDeferred is { } d)
             q = q.Where(x => x.IsAnalysisDeferred == d);
         if (filter.RequireAnalyzedTrials)
@@ -1055,11 +1520,14 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         await using var db = factory.Create(identifier);
 
         var history = await db.AnimalHistory.AsNoTracking()
-            .OrderByDescending(h => h.CreatedAt).ThenByDescending(h => h.Id).FirstOrDefaultAsync(ct);
+            .OrderByDescending(h => h.OccurredAt).ThenByDescending(h => h.EventIndex).ThenByDescending(h => h.Id)
+            .FirstOrDefaultAsync(ct);
         var total = await db.ReachStatusTotals.AsNoTracking()
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).FirstOrDefaultAsync(ct);
+            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
+            .FirstOrDefaultAsync(ct);
         var day = await db.ReachStatusDays.AsNoTracking()
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).FirstOrDefaultAsync(ct);
+            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
+            .FirstOrDefaultAsync(ct);
 
         // DB exists but carries nothing about this animal yet -> treat as absent for the detail endpoint.
         if (history is null && total is null && day is null)
@@ -1125,15 +1593,14 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         var lo = a.AddDays(-4);
 
-        // The window can hold many rows per day; keep only the latest (max Id) per day, then load those rows.
-        var latestIds = await db.ReachStatusDays.AsNoTracking()
-            .Where(r => r.Day != null && r.Day >= lo && r.Day <= a)
-            .GroupBy(r => r.Day!.Value)
-            .Select(g => g.Max(r => r.Id))
-            .ToListAsync(ct);
-
+        // The window can hold many rows per day; keep only the latest per day in event order. Not max Id: a
+        // historical insert gets a larger Id than the live rows after it.
         var rows = await db.ReachStatusDays.AsNoTracking()
-            .Where(r => latestIds.Contains(r.Id))
+            .Where(r => r.Day != null && r.Day >= lo && r.Day <= a)
+            .Where(r => !db.ReachStatusDays.Any(n => n.Day == r.Day
+                && (n.OccurredAt > r.OccurredAt
+                    || (n.OccurredAt == r.OccurredAt && (n.EventIndex > r.EventIndex
+                        || (n.EventIndex == r.EventIndex && n.Id > r.Id))))))
             .ToListAsync(ct);
 
         var current = default(ApiReachStatus);
@@ -1166,7 +1633,8 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         await using var db = factory.Create(identifier);
 
         var total = await db.ReachStatusTotals.AsNoTracking()
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).FirstOrDefaultAsync(ct);
+            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
+            .FirstOrDefaultAsync(ct);
 
         // Day portion only when the device day is known, and only the row for that exact day — a leftover row
         // from a previous day is not "today".
@@ -1174,7 +1642,8 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         if (deviceDay is { } d)
             day = await db.ReachStatusDays.AsNoTracking()
                 .Where(r => r.Day == d)
-                .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).FirstOrDefaultAsync(ct);
+                .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
+            .FirstOrDefaultAsync(ct);
 
         return new AnimalReachStatusDto(
             total is null
@@ -1189,122 +1658,266 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
     // --- Reach status -------------------------------------------------------------------------------
 
-    public async Task AddReachStatusIfChangedAsync(string identifier, ApiReachStatus total,
-        ApiReachStatus day, DateOnly? dayValue, CancellationToken ct = default)
-    {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
-
-        await using var db = factory.Create(identifier);
-
-        var cache = _reachStatus.TryGetValue(identifier, out var cached)
-            ? cached
-            : await LoadReachStatusCacheAsync(db, ct);
-
-        var totalChanged = cache.Total is not { } t || !SameCounts(t, total);
-        var dayChanged = cache.Day is not { } d || !SameCounts(d, day) || cache.DayValue != dayValue;
-
-        if (!totalChanged && !dayChanged)
+    // Every change is computed against the snapshot in effect just before the event (the latest row before it in
+    // event order), read inside the write gate. For a live event that is simply the newest row. A historical
+    // insert that is not the newest row then repairs the carried-forward rows after it.
+    public Task<WriteResult> AddReachStatusIfChangedAsync(string identifier, ApiReachStatus total,
+        ApiReachStatus day, DateOnly? dayValue, EventIdentity evt, CancellationToken ct = default) =>
+        WriteAsync(identifier, async () =>
         {
-            _reachStatus[identifier] = cache;
-            return;
-        }
+            if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+                return WriteResult.Ok;
 
-        if (totalChanged)
-        {
-            db.ReachStatusTotals.Add(new Entities.ReachStatusTotal
+            await using var db = factory.Create(identifier);
+            var conflicts = new List<string>();
+            var t = evt.OccurredAt;
+            var i = evt.EventIndex;
+
+            var totalHit = await db.ReachStatusTotals.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(r => r.OccurredAt == t && r.EventIndex == i, ct);
+            var dayHit = await db.ReachStatusDays.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(r => r.OccurredAt == t && r.EventIndex == i, ct);
+
+            if (totalHit is not null)
+                CompareCounts(conflicts, "ReachStatusTotal", evt, CountsOf(totalHit), total);
+            if (dayHit is not null)
+                CompareCounts(conflicts, "ReachStatusDay", evt, CountsOf(dayHit), day);
+
+            if (conflicts.Count > 0)
+                return WriteResult.From(conflicts);
+
+            if (totalHit is null)
             {
-                PelletsPresented = total.PelletsPresented,
-                PelletsConsumed = total.PelletsConsumed,
-                Reaches = total.Reaches,
-                SuccessfulReaches = total.SuccessfulReaches
-            });
-        }
-
-        if (dayChanged)
-        {
-            db.ReachStatusDays.Add(new Entities.ReachStatusDay
-            {
-                PelletsPresented = day.PelletsPresented,
-                PelletsConsumed = day.PelletsConsumed,
-                Reaches = day.Reaches,
-                SuccessfulReaches = day.SuccessfulReaches,
-                Day = dayValue
-            });
-        }
-
-        await db.SaveChangesAsync(ct);
-
-        _reachStatus[identifier] = new ReachStatusCache(
-            totalChanged ? total : cache.Total,
-            dayChanged ? day : cache.Day,
-            dayChanged ? dayValue : cache.DayValue);
-    }
-
-    public async Task ApplyReachCountChangeAsync(string identifier, ReachCountScope scope, ReachCountField field,
-        int count, DateOnly? day, CancellationToken ct = default)
-    {
-        if (!await EnsureAnimalDatabaseAsync(identifier, ct))
-            return;
-
-        await using var db = factory.Create(identifier);
-
-        var cache = _reachStatus.TryGetValue(identifier, out var cached)
-            ? cached
-            : await LoadReachStatusCacheAsync(db, ct);
-
-        if (scope == ReachCountScope.Total)
-        {
-            // Totals never reset: carry the latest snapshot forward and set the one changed column.
-            var current = cache.Total ?? default;
-            var updated = WithCount(current, field, count);
-            if (SameCounts(current, updated))
-            {
-                _reachStatus[identifier] = cache;
-                return;
+                var baseline = await TotalBeforeAsync(db, evt, ct);
+                if (baseline is null || !SameCounts(CountsOf(baseline), total))
+                {
+                    var row = new Entities.ReachStatusTotal { OccurredAt = t, EventIndex = i };
+                    SetCounts(row, total);
+                    db.ReachStatusTotals.Add(row);
+                    await RepairTotalsAfterAsync(db, evt, total, ct);
+                }
             }
 
-            db.ReachStatusTotals.Add(new Entities.ReachStatusTotal
+            if (dayHit is null)
             {
-                PelletsPresented = updated.PelletsPresented,
-                PelletsConsumed = updated.PelletsConsumed,
-                Reaches = updated.Reaches,
-                SuccessfulReaches = updated.SuccessfulReaches
-            });
+                var baseline = await DayBeforeAsync(db, evt, ct);
+                if (baseline is null || !SameCounts(CountsOf(baseline), day) || baseline.Day != dayValue)
+                {
+                    var row = new Entities.ReachStatusDay { OccurredAt = t, EventIndex = i, Day = dayValue };
+                    SetCounts(row, day);
+                    db.ReachStatusDays.Add(row);
+                    await RepairDaysAfterAsync(db, evt, day, dayValue, ct);
+                }
+            }
+            else if (dayHit.Day != dayValue)
+            {
+                // The day is derived from the DayPath; the counts are the snapshot's own content and stay.
+                dayHit.Day = dayValue;
+                await RepairDaysAfterAsync(db, evt, CountsOf(dayHit), dayValue, ct);
+            }
 
             await db.SaveChangesAsync(ct);
-            _reachStatus[identifier] = cache with { Total = updated };
-            return;
-        }
+            return WriteResult.Ok;
+        }, ct);
 
-        // Day scope: the event's attribution day (caller-supplied) decides the row's Day. A day different from
-        // the last one is a rollover — the producer resets its day counters, so the new day starts from zero
-        // rather than carrying the previous day's columns forward. Fall back to the cached day when unknown.
-        var effectiveDay = day ?? cache.DayValue;
-        var isNewDay = day is { } d && d != cache.DayValue;
-
-        var dayBase = isNewDay ? default : cache.Day ?? default;
-        var dayUpdated = WithCount(dayBase, field, count);
-
-        // A new day must be recorded even if the counts coincide (mirrors AddReachStatusIfChangedAsync); within a
-        // day, an unchanged column appends nothing.
-        if (!isNewDay && SameCounts(dayBase, dayUpdated))
+    public Task<WriteResult> ApplyReachCountChangeAsync(string identifier, ReachCountScope scope,
+        ReachCountField field, int count, DateOnly? day, EventIdentity evt, CancellationToken ct = default) =>
+        WriteAsync(identifier, async () =>
         {
-            _reachStatus[identifier] = cache;
-            return;
-        }
+            if (!await EnsureAnimalDatabaseCoreAsync(identifier, ct))
+                return WriteResult.Ok;
 
-        db.ReachStatusDays.Add(new Entities.ReachStatusDay
+            await using var db = factory.Create(identifier);
+            var t = evt.OccurredAt;
+            var i = evt.EventIndex;
+
+            if (scope == ReachCountScope.Total)
+            {
+                var hit = await db.ReachStatusTotals.IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(r => r.OccurredAt == t && r.EventIndex == i, ct);
+                if (hit is not null)
+                    return CompareCountChange("ReachStatusTotal", evt, hit.ChangedField, CountsOf(hit), field, count);
+
+                // Totals never reset: carry the snapshot before the event forward and set the one changed column.
+                var baseline = await TotalBeforeAsync(db, evt, ct);
+                var current = baseline is null ? default : CountsOf(baseline);
+                var updated = WithCount(current, field, count);
+                if (SameCounts(current, updated))
+                    return WriteResult.Ok;
+
+                var row = new Entities.ReachStatusTotal { OccurredAt = t, EventIndex = i, ChangedField = field };
+                SetCounts(row, updated);
+                db.ReachStatusTotals.Add(row);
+                await RepairTotalsAfterAsync(db, evt, updated, ct);
+
+                await db.SaveChangesAsync(ct);
+                return WriteResult.Ok;
+            }
+
+            // Day scope: the event's attribution day (caller-supplied) decides the row's Day. A day different from
+            // the baseline's is a rollover — the producer resets its day counters, so the new day starts from zero
+            // rather than carrying the previous day's columns forward. Fall back to the baseline's day when unknown.
+            var dayBaseline = await DayBeforeAsync(db, evt, ct);
+            var baselineDay = dayBaseline?.Day;
+            var effectiveDay = day ?? baselineDay;
+            var isNewDay = day is { } d && d != baselineDay;
+            var dayBase = isNewDay || dayBaseline is null ? default : CountsOf(dayBaseline);
+
+            var dayHit = await db.ReachStatusDays.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(r => r.OccurredAt == t && r.EventIndex == i, ct);
+            if (dayHit is not null)
+            {
+                var result = CompareCountChange("ReachStatusDay", evt, dayHit.ChangedField, CountsOf(dayHit),
+                    field, count);
+                if (result.Conflict is not null || dayHit.Day == effectiveDay)
+                    return result;
+
+                // The attribution day is derived: take the event's, rebuild the row from its predecessor, and
+                // repair the rows after it.
+                var rebuilt = WithCount(dayBase, field, count);
+                dayHit.Day = effectiveDay;
+                SetCounts(dayHit, rebuilt);
+                await RepairDaysAfterAsync(db, evt, rebuilt, effectiveDay, ct);
+
+                await db.SaveChangesAsync(ct);
+                return WriteResult.Ok;
+            }
+
+            var dayUpdated = WithCount(dayBase, field, count);
+
+            // A new day must be recorded even if the counts coincide (mirrors AddReachStatusIfChangedAsync); within
+            // a day, an unchanged column appends nothing.
+            if (!isNewDay && SameCounts(dayBase, dayUpdated))
+                return WriteResult.Ok;
+
+            var dayRow = new Entities.ReachStatusDay
+            {
+                OccurredAt = t, EventIndex = i, ChangedField = field, Day = effectiveDay
+            };
+            SetCounts(dayRow, dayUpdated);
+            db.ReachStatusDays.Add(dayRow);
+            await RepairDaysAfterAsync(db, evt, dayUpdated, effectiveDay, ct);
+
+            await db.SaveChangesAsync(ct);
+            return WriteResult.Ok;
+        }, ct);
+
+    // A count change's content is its own column; the row's other columns are carried forward, so derived.
+    private static WriteResult CompareCountChange(string table, EventIdentity evt, ReachCountField? storedField,
+        ApiReachStatus stored, ReachCountField field, int count)
+    {
+        var conflicts = new List<string>();
+        Conflicts.Compare(conflicts, table, evt, nameof(Entities.ReachStatusTotal.ChangedField), storedField,
+            (ReachCountField?)field);
+        Conflicts.Compare(conflicts, table, evt, field.ToString(), ValueOf(stored, field), count);
+        return WriteResult.From(conflicts);
+    }
+
+    private static void CompareCounts(List<string> conflicts, string table, EventIdentity evt,
+        ApiReachStatus stored, ApiReachStatus incoming)
+    {
+        foreach (var f in Enum.GetValues<ReachCountField>())
+            Conflicts.Compare(conflicts, table, evt, f.ToString(), ValueOf(stored, f), ValueOf(incoming, f));
+    }
+
+    private static Task<Entities.ReachStatusTotal?> TotalBeforeAsync(AnimalDbContext db, EventIdentity evt,
+        CancellationToken ct)
+    {
+        var t = evt.OccurredAt;
+        var i = evt.EventIndex;
+        return db.ReachStatusTotals.AsNoTracking()
+            .Where(r => r.OccurredAt < t || (r.OccurredAt == t && r.EventIndex < i))
+            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    private static Task<Entities.ReachStatusDay?> DayBeforeAsync(AnimalDbContext db, EventIdentity evt,
+        CancellationToken ct)
+    {
+        var t = evt.OccurredAt;
+        var i = evt.EventIndex;
+        return db.ReachStatusDays.AsNoTracking()
+            .Where(r => r.OccurredAt < t || (r.OccurredAt == t && r.EventIndex < i))
+            .OrderByDescending(r => r.OccurredAt).ThenByDescending(r => r.EventIndex).ThenByDescending(r => r.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    private const int RepairPageSize = 100;
+
+    // The rows after `from` were computed without it. Walk them in event order: a full snapshot (ChangedField
+    // null) restates every column and stops the walk, as does a recomputed row equal to the stored one; any
+    // other count-change row is recomputed from its predecessor with its own column kept. For a live write
+    // there is no row after `from`, so this is one empty query.
+    private static async Task RepairTotalsAfterAsync(AnimalDbContext db, EventIdentity from,
+        ApiReachStatus fromCounts, CancellationToken ct)
+    {
+        var t = from.OccurredAt;
+        var i = from.EventIndex;
+        var previous = fromCounts;
+
+        for (var skip = 0; ; skip += RepairPageSize)
         {
-            PelletsPresented = dayUpdated.PelletsPresented,
-            PelletsConsumed = dayUpdated.PelletsConsumed,
-            Reaches = dayUpdated.Reaches,
-            SuccessfulReaches = dayUpdated.SuccessfulReaches,
-            Day = effectiveDay
-        });
+            var page = await db.ReachStatusTotals
+                .Where(r => r.OccurredAt > t || (r.OccurredAt == t && r.EventIndex > i))
+                .OrderBy(r => r.OccurredAt).ThenBy(r => r.EventIndex).ThenBy(r => r.Id)
+                .Skip(skip).Take(RepairPageSize)
+                .ToListAsync(ct);
 
-        await db.SaveChangesAsync(ct);
-        _reachStatus[identifier] = cache with { Day = dayUpdated, DayValue = effectiveDay };
+            foreach (var row in page)
+            {
+                if (row.ChangedField is not { } field)
+                    return;
+
+                var recomputed = WithCount(previous, field, ValueOf(CountsOf(row), field));
+                if (SameCounts(recomputed, CountsOf(row)))
+                    return;
+
+                SetCounts(row, recomputed);
+                previous = recomputed;
+            }
+
+            if (page.Count < RepairPageSize)
+                return;
+        }
+    }
+
+    // As RepairTotalsAfterAsync, except that a row whose Day differs from its predecessor's is a rollover and
+    // recomputes from a zero base. A successor whose attribution day was unknown took its baseline's day, which a
+    // historical insert can change; that is only possible before any dayStarted or systemStatus, and accepted.
+    private static async Task RepairDaysAfterAsync(AnimalDbContext db, EventIdentity from,
+        ApiReachStatus fromCounts, DateOnly? fromDay, CancellationToken ct)
+    {
+        var t = from.OccurredAt;
+        var i = from.EventIndex;
+        var previous = fromCounts;
+        var previousDay = fromDay;
+
+        for (var skip = 0; ; skip += RepairPageSize)
+        {
+            var page = await db.ReachStatusDays
+                .Where(r => r.OccurredAt > t || (r.OccurredAt == t && r.EventIndex > i))
+                .OrderBy(r => r.OccurredAt).ThenBy(r => r.EventIndex).ThenBy(r => r.Id)
+                .Skip(skip).Take(RepairPageSize)
+                .ToListAsync(ct);
+
+            foreach (var row in page)
+            {
+                if (row.ChangedField is not { } field)
+                    return;
+
+                var basis = row.Day != previousDay ? default : previous;
+                var recomputed = WithCount(basis, field, ValueOf(CountsOf(row), field));
+                if (SameCounts(recomputed, CountsOf(row)))
+                    return;
+
+                SetCounts(row, recomputed);
+                previous = recomputed;
+                previousDay = row.Day;
+            }
+
+            if (page.Count < RepairPageSize)
+                return;
+        }
     }
 
     private static ApiReachStatus WithCount(ApiReachStatus s, ReachCountField field, int count) => field switch
@@ -1316,34 +1929,45 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         _ => s
     };
 
-    private static async Task<ReachStatusCache> LoadReachStatusCacheAsync(AnimalDbContext db, CancellationToken ct)
+    private static int ValueOf(ApiReachStatus s, ReachCountField field) => field switch
     {
-        var total = await db.ReachStatusTotals
-            .AsNoTracking()
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-            .FirstOrDefaultAsync(ct);
+        ReachCountField.PelletsPresented => s.PelletsPresented,
+        ReachCountField.PelletsConsumed => s.PelletsConsumed,
+        ReachCountField.Reaches => s.Reaches,
+        ReachCountField.SuccessfulReaches => s.SuccessfulReaches,
+        _ => 0
+    };
 
-        var day = await db.ReachStatusDays
-            .AsNoTracking()
-            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
-            .FirstOrDefaultAsync(ct);
+    private static ApiReachStatus CountsOf(Entities.ReachStatusTotal r) => new()
+    {
+        PelletsPresented = r.PelletsPresented,
+        PelletsConsumed = r.PelletsConsumed,
+        Reaches = r.Reaches,
+        SuccessfulReaches = r.SuccessfulReaches
+    };
 
-        return new ReachStatusCache(
-            total is null ? null : new ApiReachStatus
-            {
-                PelletsPresented = total.PelletsPresented,
-                PelletsConsumed = total.PelletsConsumed,
-                Reaches = total.Reaches,
-                SuccessfulReaches = total.SuccessfulReaches
-            },
-            day is null ? null : new ApiReachStatus
-            {
-                PelletsPresented = day.PelletsPresented,
-                PelletsConsumed = day.PelletsConsumed,
-                Reaches = day.Reaches,
-                SuccessfulReaches = day.SuccessfulReaches
-            },
-            day?.Day);
+    private static ApiReachStatus CountsOf(Entities.ReachStatusDay r) => new()
+    {
+        PelletsPresented = r.PelletsPresented,
+        PelletsConsumed = r.PelletsConsumed,
+        Reaches = r.Reaches,
+        SuccessfulReaches = r.SuccessfulReaches
+    };
+
+    private static void SetCounts(Entities.ReachStatusTotal r, ApiReachStatus c)
+    {
+        r.PelletsPresented = c.PelletsPresented;
+        r.PelletsConsumed = c.PelletsConsumed;
+        r.Reaches = c.Reaches;
+        r.SuccessfulReaches = c.SuccessfulReaches;
+    }
+
+    private static void SetCounts(Entities.ReachStatusDay r, ApiReachStatus c)
+    {
+        r.PelletsPresented = c.PelletsPresented;
+        r.PelletsConsumed = c.PelletsConsumed;
+        r.Reaches = c.Reaches;
+        r.SuccessfulReaches = c.SuccessfulReaches;
     }
 
     private static bool SameCounts(ApiReachStatus a, ApiReachStatus b) =>
@@ -1351,8 +1975,6 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         && a.PelletsConsumed == b.PelletsConsumed
         && a.Reaches == b.Reaches
         && a.SuccessfulReaches == b.SuccessfulReaches;
-
-    private sealed record ReachStatusCache(ApiReachStatus? Total, ApiReachStatus? Day, DateOnly? DayValue);
 
     // --- Ensure, don't assume -----------------------------------------------------------------------
     //
@@ -1370,15 +1992,23 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
     private static bool IsUnsaved(Entities.Session session) => session.Id == 0;
 
+    private static bool IsUnsaved(Entities.BatchAnalysis batch) => batch.Id == 0;
+
+    // `when` is the referencing event's time: FirstEventAt is the earliest of them, so a load that supplies an
+    // earlier event after live ones lowers it.
     private static async Task<Entities.Session> EnsureSessionAsync(AnimalDbContext db, string sessionId,
-        CancellationToken ct)
+        DateTime when, CancellationToken ct)
     {
         var session = await db.Sessions.FirstOrDefaultAsync(s => s.Identifier == sessionId, ct);
 
         if (session is null)
         {
-            session = new Entities.Session { Identifier = sessionId };
+            session = new Entities.Session { Identifier = sessionId, FirstEventAt = when };
             db.Sessions.Add(session);
+        }
+        else if (when < session.FirstEventAt)
+        {
+            session.FirstEventAt = when;
         }
 
         return session;
@@ -1402,9 +2032,9 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
     }
 
     private static async Task<Entities.Trial> EnsureTrialForEventAsync(AnimalDbContext db, string sessionId,
-        int trialId, string? batchId, CancellationToken ct)
+        int trialId, string? batchId, DateTime when, List<string> conflicts, CancellationToken ct)
     {
-        var session = await EnsureSessionAsync(db, sessionId, ct);
+        var session = await EnsureSessionAsync(db, sessionId, when, ct);
 
         var trial = IsUnsaved(session)
             ? null
@@ -1417,18 +2047,42 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             db.Trials.Add(trial);
         }
 
-        // This event may be the FIRST sight of the batch: attach it and point the trial at it.
-        if (!string.IsNullOrWhiteSpace(batchId))
-            trial.BatchAnalysis = await EnsureBatchAsync(db, session, batchId, ct);
+        if (string.IsNullOrWhiteSpace(batchId))
+            return trial;
+
+        // The batch row's creation is a first-reference side effect, so even an older event ensures it. Which
+        // batch the trial points at is later-wins on BatchAnalysisAssignedAt.
+        var batch = await EnsureBatchAsync(db, session, batchId, ct);
+
+        switch (Compare(trial.BatchAnalysisAssignedAt, when))
+        {
+            case Order.Newer:
+                trial.BatchAnalysis = batch;
+                trial.BatchAnalysisAssignedAt = when;
+                break;
+
+            case Order.Same when IsUnsaved(batch) || trial.BatchAnalysisId != batch.Id:
+                conflicts.Add(Conflicts.Describe("Trial", $"({sessionId}, {trialId})", "BatchAnalysis",
+                    trial.BatchAnalysisId?.ToString(CultureInfo.InvariantCulture), batchId));
+                break;
+        }
 
         return trial;
     }
 
-    // Only the session's LATEST attempt is a candidate, and only while it is open: an attempt superseded by a second
-    // Engaged stays incomplete, so a later closing event must not reach back and close it. Attempts never span
+    // The attempt identified by an event: the one it opened, or for a partial attempt the first of its events.
+    // Soft-deleted rows are included, so a deleted attempt is recognized and never recreated.
+    private static Task<Entities.AutoClampAttempt?> FindAttemptAsync(AnimalDbContext db, EventIdentity evt,
+        CancellationToken ct) =>
+        db.AutoClampAttempts.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(a => a.OccurredAt == evt.OccurredAt && a.EventIndex == evt.EventIndex, ct);
+
+    // The attempt open at the event's position: the session's latest attempt at or before the event in event
+    // order, while it had not disengaged before the event. Position, not recency, so a past event never pairs
+    // with a newer attempt; for a live event it is the session's newest attempt, as before. Attempts never span
     // sessions, so another session's attempt is never a candidate; unknown-session rows form their own group.
     private static async Task<Entities.AutoClampAttempt?> FindOpenAutoClampAttemptAsync(AnimalDbContext db,
-        Entities.Session? session, CancellationToken ct)
+        Entities.Session? session, EventIdentity evt, CancellationToken ct)
     {
         if (session is not null && IsUnsaved(session))
             return null;
@@ -1437,10 +2091,23 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             ? db.AutoClampAttempts.Where(a => a.SessionId == null)
             : db.AutoClampAttempts.Where(a => a.SessionId == session.Id);
 
-        var latest = await inSession.OrderByDescending(a => a.Id).FirstOrDefaultAsync(ct);
+        var t = evt.OccurredAt;
+        var i = evt.EventIndex;
 
-        return latest is { DisengagedAt: null } ? latest : null;
+        var latest = await inSession
+            .Where(a => a.OccurredAt < t || (a.OccurredAt == t && a.EventIndex <= i))
+            .OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.EventIndex).ThenByDescending(a => a.Id)
+            .FirstOrDefaultAsync(ct);
+
+        return latest is not null && (latest.DisengagedAt is null || latest.DisengagedAt >= t) ? latest : null;
     }
+
+    private enum Order { Newer, Older, Same }
+
+    // Later-wins field families: strictly newer (or nothing stored) writes, strictly older is ignored, and an
+    // equal time is the same event.
+    private static Order Compare(DateTime? stored, DateTime when) =>
+        stored is not { } s || when > s ? Order.Newer : when < s ? Order.Older : Order.Same;
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Rejected invalid animal identifier '{identifier}'.")]
     private partial void LogRejectedIdentifier(string identifier);
@@ -1456,4 +2123,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "{kind} arrived with no open auto-clamp attempt in session {sessionId}; recorded as a partial attempt.")]
     private partial void LogAutoClampEventWithoutOpenAttempt(ApiEventKind kind, string? sessionId);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "{kind} belongs to soft-deleted auto-clamp attempt {attemptId}; nothing recorded.")]
+    private partial void LogAutoClampAttemptDeleted(ApiEventKind kind, int attemptId);
 }

@@ -43,6 +43,15 @@ public class Trial : SoftDeleteEntity
     // JSON of the intertrialPelletShift payload. Deliberately not queryable; deserialize to display it.
     public string? IntertrialPelletShift { get; set; }
 
+    // The event time of the value in the matching column, kept so an older replayed event cannot overwrite a newer
+    // value. Internal; TrialDto does not carry them.
+    public DateTime? IntertrialSegmentationErrorAt { get; set; }
+    public DateTime? IntertrialSegmentationSaveErrorAt { get; set; }
+    public DateTime? IntertrialDetectionErrorAt { get; set; }
+    public DateTime? IntertrialDetectionSaveErrorAt { get; set; }
+    public DateTime? IntertrialPelletShiftAt { get; set; }
+    public DateTime? BatchAnalysisAssignedAt { get; set; }
+
     public ICollection<RawReachEvent> RawReachEvents { get; set; } = [];
 
     // One-to-one, so a reference and not a collection. Null until the trial is analysed -- a trial seen only

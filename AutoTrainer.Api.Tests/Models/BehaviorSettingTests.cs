@@ -23,8 +23,7 @@ public class BehaviorSettingTests
         hubClients.Setup(c => c.All).Returns(clients.Object);
         hub.Setup(h => h.Clients).Returns(hubClients.Object);
 
-        var device = new AutotrainerDevice(
-            new Mock<ICommandTaskQueue>().Object, hub.Object, NullLogger<AutotrainerDevice>.Instance,
+        var device = TestDevices.Create(new Mock<ICommandTaskQueue>().Object, hub.Object,
             new Mock<IDeviceDataStore>().Object, new Mock<IAnimalDataStore>().Object);
 
         return (device, clients);

@@ -50,7 +50,7 @@ public class HeadFixationReportParityTests : IDisposable
         await SeedTrial(Lingo001, "t2-81", 81, "12:30:25.123754", "12:30:30.378013", "12:30:47.430255");
         await SeedTrial(Lingo001, "t2-82", 82, "12:32:37.130975", "12:32:40.719823", "12:32:54.528382");
 
-        await _rig.DeviceStore.SetAnimalNameAsync(Lingo001, "Lingo001");
+        await _rig.DeviceStore.SetAnimalNameAsync(Lingo001, "Lingo001", TestEvents.Next());
     }
 
     private async Task SeedAgx003()
@@ -68,7 +68,7 @@ public class HeadFixationReportParityTests : IDisposable
         await SeedTrial(Lingo002, "t3-81", 125, "13:58:44.014380", "14:00:01.213976", "14:20:42.787844");
         await SeedTrial(Lingo002, "t3-126", 126, "14:40:56.578393", "14:41:03.763185", "14:41:22.783075");
 
-        await _rig.DeviceStore.SetAnimalNameAsync(Lingo002, "Lingo002");
+        await _rig.DeviceStore.SetAnimalNameAsync(Lingo002, "Lingo002", TestEvents.Next());
     }
 
     // One CSV data line, formatted the way FindTrials.py writes it.
