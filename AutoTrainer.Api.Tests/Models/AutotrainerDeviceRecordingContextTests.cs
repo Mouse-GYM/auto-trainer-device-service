@@ -43,7 +43,11 @@ public class AutotrainerDeviceRecordingContextTests
             Index = (ulong)TestEvents.Next().EventIndex,
             Context = payload is null ? null : JsonSerializer.SerializeToElement(payload, JsonDefaults.CamelCase)
         });
+        await DrainAsync(device);
+    }
 
+    private static async Task DrainAsync(AutotrainerDevice device)
+    {
         while (device.UpdateReader.TryRead(out var action))
         {
             try
@@ -117,6 +121,113 @@ public class AutotrainerDeviceRecordingContextTests
         await RaiseProbesAsync(device);
 
         VerifyContext(animalStore, "mouse-2", new DateOnly(2026, 11, 3), Session);
+    }
+
+    private static ApiSystemStatus AutoClampStatus(bool enabled) => new()
+    {
+        Animal = new ApiAnimalStatus { Identifier = "mouse-1" },
+        Behavior = new ApiBehaviorStatus { IsAutoClampEnabled = enabled }
+    };
+
+    private static async Task RaiseTrialAsync(AutotrainerDevice device, int trial)
+    {
+        await RaiseAsync(device, ApiEventKind.TrialStarted,
+            new ApiTrialStartedPayload { SessionId = Session, TrialId = trial });
+        await RaiseAsync(device, ApiEventKind.TrialCaptureEnded,
+            new ApiSessionTrialPayload { SessionId = Session, TrialId = trial });
+    }
+
+    private static void VerifyTrialState(Mock<IAnimalDataStore> store, int trial, bool? enabled) =>
+        store.Verify(s => s.ApplyTrialEventAsync("mouse-1", ApiEventKind.TrialCaptureEnded,
+            It.Is<TrialEventValues>(v => v.TrialId == trial && v.AutoClampEnabled == enabled),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+    private static Task RespondAsync(AutotrainerDevice device, ApiCommandKind command, object data)
+    {
+        device.OnCommandResponse(new ApiCommandRequestResponse(1, command, ApiCommandRequestResult.Success,
+            JsonSerializer.Deserialize<Dictionary<string, object>>(
+                JsonSerializer.Serialize(data, JsonDefaults.CamelCase), JsonDefaults.CamelCase)!));
+        return DrainAsync(device);
+    }
+
+    [Fact]
+    public async Task TrialState_ComesFromStatusAndSettingEvents()
+    {
+        var (device, _, animalStore) = Build();
+
+        await RaiseAsync(device, ApiEventKind.SystemStatus, AutoClampStatus(false));
+        await RaiseTrialAsync(device, 1);
+        await RaiseAsync(device, ApiEventKind.AutoClampEnabledChanged, new ApiIsEnabledPayload { IsEnabled = true });
+        await RaiseTrialAsync(device, 2);
+
+        VerifyTrialState(animalStore, 1, false);
+        VerifyTrialState(animalStore, 2, true);
+    }
+
+    [Fact]
+    public async Task TrialState_IgnoresCommandResponses()
+    {
+        var (device, _, animalStore) = Build();
+        await RaiseAsync(device, ApiEventKind.AnimalSelected, new ApiAnimalStatus { Identifier = "mouse-1" });
+
+        await RespondAsync(device, ApiCommandKind.GetStatus, AutoClampStatus(true));
+        await RespondAsync(device, ApiCommandKind.SetAutoClampEnabled, new ApiEnabledPayload { Enabled = true });
+        Assert.True(device.Behavior.IsAutoClampEnabled);
+        await RaiseTrialAsync(device, 1);
+
+        VerifyTrialState(animalStore, 1, null);
+    }
+
+    [Theory]
+    [InlineData(ApiEventKind.ApplicationLaunched)]
+    [InlineData(ApiEventKind.ApplicationTerminating)]
+    public async Task TrialState_IsUnknownAfterAProducerRestart(ApiEventKind kind)
+    {
+        var (device, _, animalStore) = Build();
+        await RaiseAsync(device, ApiEventKind.SystemStatus, AutoClampStatus(true));
+
+        await RaiseAsync(device, kind, null);
+        await RaiseTrialAsync(device, 1);
+
+        VerifyTrialState(animalStore, 1, null);
+    }
+
+    [Fact]
+    public async Task TrialState_IsUnknownAfterAHeartbeatGap_UntilTheNextReport()
+    {
+        var (device, _, animalStore) = Build();
+        await RaiseAsync(device, ApiEventKind.SystemStatus, AutoClampStatus(true));
+
+        device.OnHeartbeat(new ApiHeartBeat { Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        await DrainAsync(device);
+        await RaiseTrialAsync(device, 1);
+
+        // The next heartbeat follows no gap.
+        await RaiseAsync(device, ApiEventKind.SystemStatus, AutoClampStatus(true));
+        device.OnHeartbeat(new ApiHeartBeat { Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        await DrainAsync(device);
+        await RaiseTrialAsync(device, 2);
+
+        VerifyTrialState(animalStore, 1, null);
+        VerifyTrialState(animalStore, 2, true);
+    }
+
+    [Fact]
+    public async Task TrialState_SurvivesAFailingBroadcast()
+    {
+        var (device, clients, animalStore) = Build();
+        await RaiseAsync(device, ApiEventKind.AnimalSelected, new ApiAnimalStatus { Identifier = "mouse-1" });
+        clients.Setup(c => c.ApplicationModeChanged(It.IsAny<ApiApplicationMode>()))
+            .Throws(new InvalidOperationException("hub down"));
+        clients.Setup(c => c.BehaviorChanged(It.IsAny<Behavior>())).Throws(new InvalidOperationException("hub down"));
+
+        await RaiseAsync(device, ApiEventKind.SystemStatus, AutoClampStatus(false));
+        await RaiseTrialAsync(device, 1);
+        await RaiseAsync(device, ApiEventKind.AutoClampEnabledChanged, new ApiIsEnabledPayload { IsEnabled = true });
+        await RaiseTrialAsync(device, 2);
+
+        VerifyTrialState(animalStore, 1, false);
+        VerifyTrialState(animalStore, 2, true);
     }
 
     [Fact]

@@ -124,7 +124,7 @@ public sealed partial class EventRecorder(IAnimalDataStore animalStore, IDeviceD
             case ApiEventKind.IntertrialSegmentationSave:
             case ApiEventKind.IntertrialDetectionSave:
             case ApiEventKind.IntertrialPelletShift:
-                return TrialValues(kind, payload, when) is { } trialValues
+                return TrialValues(kind, payload, when, context) is { } trialValues
                     ? await ToAnimalAsync(context, kind, a => animalStore.ApplyTrialEventAsync(a, kind, trialValues, ct), ct)
                     : NoPayload;
 
@@ -223,13 +223,22 @@ public sealed partial class EventRecorder(IAnimalDataStore animalStore, IDeviceD
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a reach-count-change event kind.")
     };
 
-    private static TrialEventValues? TrialValues(ApiEventKind kind, object? payload, DateTime when) => kind switch
+    private static TrialEventValues? TrialValues(ApiEventKind kind, object? payload, DateTime when,
+        RecordingContext context) => kind switch
     {
         ApiEventKind.TrialStarted when payload is ApiTrialStartedPayload p =>
-            new TrialEventValues(p.SessionId, p.TrialId, null, when) { Reason = p.Reason },
+            new TrialEventValues(p.SessionId, p.TrialId, null, when)
+            {
+                Reason = p.Reason, AutoClampEnabled = context.TrialAutoClampEnabled
+            },
         ApiEventKind.TrialEnded when payload is ApiTrialEndedPayload p =>
             new TrialEventValues(p.SessionId, p.TrialId, null, when) { Result = p.Result },
-        ApiEventKind.TrialCaptureEnded or ApiEventKind.TrialPelletPresented when payload is ApiSessionTrialPayload p =>
+        ApiEventKind.TrialCaptureEnded when payload is ApiSessionTrialPayload p =>
+            new TrialEventValues(p.SessionId, p.TrialId, null, when)
+            {
+                AutoClampEnabled = context.TrialAutoClampEnabled
+            },
+        ApiEventKind.TrialPelletPresented when payload is ApiSessionTrialPayload p =>
             new TrialEventValues(p.SessionId, p.TrialId, null, when),
         // BatchId is deliberately not read: it is deprecated and meaningless on these events (they fire during
         // capture, before any batch exists). Reading it would create a bogus BatchAnalysis row.

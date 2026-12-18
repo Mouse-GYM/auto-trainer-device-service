@@ -22,6 +22,7 @@ public class DtoSerializationTests
         IntertrialPelletShift: null, RightHandReachEventCount: 2, RawReachEventCount: 3,
         HandReachEventCount: 4, OtherReachEventCount: 5,
         FoodConsumed: 4, SuccessfulReaches: 5, TotalReaches: 6, RhMaxVpList: [[1, 2, 3], null],
+        AutoClampEnabled: true, AutoClampEngaged: false, AutoClampEvasion: AutoClampEvasion.Confirmed,
         RightHandReaches: rightHandReaches);
 
     [Fact]
@@ -65,6 +66,23 @@ public class DtoSerializationTests
 
         Assert.Contains("\"rightHandReaches\":[]",
             JsonSerializer.Serialize(SampleTrial([]), JsonDefaults.CamelCase));
+    }
+
+    // Clients switch on the verdict, so its number is part of the contract. Null is "nothing to judge", not "no".
+    [Fact]
+    public void AutoClampFields_SerializeTheVerdictAsItsNumber_AndKeepNulls()
+    {
+        var trial = JsonSerializer.Serialize(SampleTrial(), JsonDefaults.CamelCase);
+        Assert.Contains("\"autoClampEnabled\":true,\"autoClampEngaged\":false,\"autoClampEvasion\":1", trial);
+
+        var unknown = JsonSerializer.Serialize(
+            SampleTrial() with { AutoClampEnabled = null, AutoClampEvasion = null }, JsonDefaults.CamelCase);
+        Assert.Contains("\"autoClampEnabled\":null,\"autoClampEngaged\":false,\"autoClampEvasion\":null", unknown);
+
+        var session = JsonSerializer.Serialize(
+            new SessionSummaryDto("s", null, null, null, null, null, null, null, null, 2), JsonDefaults.CamelCase);
+        Assert.Contains("\"autoClampEvasionCount\":null,\"autoClampUndeterminedCount\":null,\"autoClampAttemptCount\":2",
+            session);
     }
 
     [Fact]

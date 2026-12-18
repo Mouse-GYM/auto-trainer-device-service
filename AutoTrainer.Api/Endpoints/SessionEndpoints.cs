@@ -22,15 +22,17 @@ public static class SessionEndpoints
         return app;
     }
 
-    // The require* flags are "must have" switches: true adds the constraint, false or absent leaves it off. The
-    // four trial flags must all hold on the SAME trial; see SessionFilter for the exact semantics of each.
+    // The require* flags are "must have" switches: true adds the constraint, false or absent leaves it off.
+    // autoClampEvasion is `confirmed` or `undetermined`. The four trial flags and autoClampEvasion must all hold on
+    // the SAME trial; see SessionFilter for the exact semantics of each.
     internal static async Task<IResult> GetSessions(string? within, string? animal, bool? isAnalysisDeferred,
         bool? requirePelletSeen, bool? requireAnimalSeen, bool? requireRightHandSeen, bool? requireReaches,
-        bool? requireAnalyzedTrials, double? longerThanSeconds, int? page, int? pageSize, AutotrainerDevice device,
-        IAnimalDataStore store, ISqliteStorage storage, CancellationToken ct)
+        bool? requireAnalyzedTrials, double? longerThanSeconds, string? autoClampEvasion, int? page, int? pageSize,
+        AutotrainerDevice device, IAnimalDataStore store, ISqliteStorage storage, CancellationToken ct)
     {
         if (!TryBuildFilter(within, isAnalysisDeferred, requirePelletSeen, requireAnimalSeen, requireRightHandSeen,
-                requireReaches, requireAnalyzedTrials, longerThanSeconds, out var filter, out var badRequest))
+                requireReaches, requireAnalyzedTrials, longerThanSeconds, autoClampEvasion, out var filter,
+                out var badRequest))
             return badRequest;
 
         var pr = PageRequest.From(page, pageSize);
@@ -46,11 +48,12 @@ public static class SessionEndpoints
     // Count analogue of GetSessions: same filters, no paging.
     internal static async Task<IResult> GetSessionsCount(string? within, string? animal, bool? isAnalysisDeferred,
         bool? requirePelletSeen, bool? requireAnimalSeen, bool? requireRightHandSeen, bool? requireReaches,
-        bool? requireAnalyzedTrials, double? longerThanSeconds, AutotrainerDevice device, IAnimalDataStore store,
-        ISqliteStorage storage, CancellationToken ct)
+        bool? requireAnalyzedTrials, double? longerThanSeconds, string? autoClampEvasion, AutotrainerDevice device,
+        IAnimalDataStore store, ISqliteStorage storage, CancellationToken ct)
     {
         if (!TryBuildFilter(within, isAnalysisDeferred, requirePelletSeen, requireAnimalSeen, requireRightHandSeen,
-                requireReaches, requireAnalyzedTrials, longerThanSeconds, out var filter, out var badRequest))
+                requireReaches, requireAnalyzedTrials, longerThanSeconds, autoClampEvasion, out var filter,
+                out var badRequest))
             return badRequest;
 
         var res = AnimalResolution.Resolve(animal, device.Animal?.Identifier, storage);
@@ -63,7 +66,7 @@ public static class SessionEndpoints
 
     private static bool TryBuildFilter(string? within, bool? isAnalysisDeferred, bool? requirePelletSeen,
         bool? requireAnimalSeen, bool? requireRightHandSeen, bool? requireReaches, bool? requireAnalyzedTrials,
-        double? longerThanSeconds, out SessionFilter filter, out IResult badRequest)
+        double? longerThanSeconds, string? autoClampEvasion, out SessionFilter filter, out IResult badRequest)
     {
         filter = default;
         badRequest = null!;
@@ -88,13 +91,27 @@ public static class SessionEndpoints
             return false;
         }
 
+        AutoClampEvasion? evasion = null;
+        if (!string.IsNullOrWhiteSpace(autoClampEvasion))
+        {
+            if (!EnumFilter.TryParse<AutoClampEvasion>([autoClampEvasion], out var values, out _)
+                || values is not [AutoClampEvasion.Confirmed or AutoClampEvasion.Undetermined])
+            {
+                badRequest = TypedResults.BadRequest(
+                    $"Invalid autoClampEvasion '{autoClampEvasion}'. Use confirmed or undetermined.");
+                return false;
+            }
+            evasion = values[0];
+        }
+
         filter = new SessionFilter(since, isAnalysisDeferred,
             RequirePelletSeenTrial: requirePelletSeen == true,
             RequireAnimalSeenTrial: requireAnimalSeen == true,
             RequireRightHandSeenTrial: requireRightHandSeen == true,
             RequireReachesTrial: requireReaches == true,
             RequireAnalyzedTrials: requireAnalyzedTrials == true,
-            LongerThanSeconds: longerThanSeconds);
+            LongerThanSeconds: longerThanSeconds,
+            AutoClampEvasion: evasion);
         return true;
     }
 

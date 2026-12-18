@@ -11,7 +11,7 @@ public class SessionLedgerTests
     private const string Next0 = "/d/20261112/agx/20261112_agx_h00_events.csv";
     private const string Next1 = "/d/20261112/agx/20261112_agx_h01_events.csv";
 
-    private static readonly RecordingContext NoSession = new("m", null, true, null, null);
+    private static readonly RecordingContext NoSession = new("m", null, true, null, null, null);
 
     private static (ApiEventKind, object) Started(string s) =>
         (ApiEventKind.SessionStarted, new ApiSessionStartedPayload { SessionId = s });

@@ -514,6 +514,9 @@ namespace AutoTrainer.Api.Data.Migrations.Animal
                     b.Property<DateTime?>("AnimalSeenAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool?>("AutoClampEnabled")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("BatchAnalysisAssignedAt")
                         .HasColumnType("TEXT");
 

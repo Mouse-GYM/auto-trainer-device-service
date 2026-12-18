@@ -101,6 +101,10 @@ internal static class Rows
         $"{{'session_id': '{session}', 'trial_id': {trial}, 'reason': 'load_cell_engaged_when_in_cage'}}",
         new ApiTrialStartedPayload { SessionId = session, TrialId = trial, Reason = "load_cell_engaged_when_in_cage" });
 
+    public static FixtureRow TrialCaptureEnded(DateTime t, string session, int trial) =>
+        new(t, ApiEventKind.TrialCaptureEnded, $"{{'session_id': '{session}', 'trial_id': {trial}}}",
+            new ApiSessionTrialPayload { SessionId = session, TrialId = trial });
+
     public static FixtureRow TrialEnded(DateTime t, string session, int trial) => new(t, ApiEventKind.TrialEnded,
         $"{{'session_id': '{session}', 'trial_id': {trial}, 'result': <CaptureAnalysisResult.ANALYSIS_SUCCEEDED: 'analysis_succeeded'>}}",
         new ApiTrialEndedPayload { SessionId = session, TrialId = trial, Result = "analysis_succeeded" });
@@ -115,9 +119,9 @@ internal static class Rows
             $"{{'session_id': '{session}', 'batch_id': '{batch}', 'analysis_trial_count': 1, 'failed_trial_count': 0}}",
             new ApiBatchAnalysisEndedPayload { SessionId = session, BatchId = batch, AnalysisTrialCount = 1 });
 
-    public static FixtureRow IntertrialResponse(DateTime t, string session, int trial, string batch) =>
+    public static FixtureRow IntertrialResponse(DateTime t, string session, int trial, string batch, int food = 0) =>
         new(t, ApiEventKind.IntertrialResponse,
-            $"{{'session_id': '{session}', 'trial_id': {trial}, 'batch_id': '{batch}', 'response_data': IntertrialResponse(rh_max_vp_list=[(6.6153940369911926, -12.325460047366025, -0.41528258097935034)], reach_events=[ReachEvent(init=785, end=883, max=878, method='tongue', outcome='dropped', delay_since_presented=5.233333333333333)], other_events=[], hand_events=[], food_consumed=0, successful_reaches=0, pellets_presented=1, total_reaches=1)}}",
+            $"{{'session_id': '{session}', 'trial_id': {trial}, 'batch_id': '{batch}', 'response_data': IntertrialResponse(rh_max_vp_list=[(6.6153940369911926, -12.325460047366025, -0.41528258097935034)], reach_events=[ReachEvent(init=785, end=883, max=878, method='tongue', outcome='dropped', delay_since_presented=5.233333333333333)], other_events=[], hand_events=[], food_consumed={food}, successful_reaches=0, pellets_presented=1, total_reaches=1)}}",
             new ApiIntertrialResponsePayload
             {
                 SessionId = session, TrialId = trial, BatchId = batch,
@@ -132,6 +136,7 @@ internal static class Rows
                             DelaySincePresented = 5.233333333333333
                         }
                     ],
+                    FoodConsumed = food,
                     TotalReaches = 1
                 }
             });
@@ -166,9 +171,15 @@ internal static class Rows
     public static FixtureRow Tone(DateTime t) => new(t, ApiEventKind.AutoClampPlayReleaseTone,
         "{'frequency': 7000, 'duration': 0.5}", new ApiReleaseTonePayload { Frequency = 7000, Duration = 0.5 });
 
+    public static FixtureRow AutoClampEnabled(DateTime t, bool enabled) => new(t, ApiEventKind.AutoClampEnabledChanged,
+        $"{{'is_enabled': {(enabled ? "True" : "False")}}}", new ApiIsEnabledPayload { IsEnabled = enabled });
+
+    public static FixtureRow ApplicationLaunched(DateTime t) => new(t, ApiEventKind.ApplicationLaunched,
+        "{'version': '2.1.77.dev1+gfc6d5d48'}", new ApiVersionPayload { Version = "2.1.77.dev1+gfc6d5d48" });
+
     public static FixtureRow Status(DateTime t, string animal, string? session, DateOnly day, int presented,
-        int dayPresented) => new(t, ApiEventKind.SystemStatus,
-        $"{{'application_mode': <ApiApplicationMode.IN_TRAINING: 300>, 'training_mode': <ApiTrainingMode.MANUAL: 100>, 'animal': {{'identifier': '{animal}', 'name': 'Lingo002', 'dcs_send_x': 2.5, 'dcs_send_y': 11.5, 'dcs_send_z': -8.0, 'target_y_limit': None, 'reach_status_total': {{'pellets_presented': {presented}, 'pellets_consumed': 0, 'reaches': 0, 'successful_reaches': 0}}, 'reach_status_day': {{'pellets_presented': {dayPresented}, 'pellets_consumed': 0, 'reaches': 0, 'successful_reaches': 0}}}}, 'project': {{'day_path': '/data/{day:yyyyMMdd}/agx003', 'trial_id': 1, 'session_id': '{session ?? ""}'}}, 'alarms': [], 'detectors': []}}",
+        int dayPresented, bool autoClamp = false) => new(t, ApiEventKind.SystemStatus,
+        $"{{'application_mode': <ApiApplicationMode.IN_TRAINING: 300>, 'training_mode': <ApiTrainingMode.MANUAL: 100>, 'animal': {{'identifier': '{animal}', 'name': 'Lingo002', 'dcs_send_x': 2.5, 'dcs_send_y': 11.5, 'dcs_send_z': -8.0, 'target_y_limit': None, 'reach_status_total': {{'pellets_presented': {presented}, 'pellets_consumed': 0, 'reaches': 0, 'successful_reaches': 0}}, 'reach_status_day': {{'pellets_presented': {dayPresented}, 'pellets_consumed': 0, 'reaches': 0, 'successful_reaches': 0}}}}, 'project': {{'day_path': '/data/{day:yyyyMMdd}/agx003', 'trial_id': 1, 'session_id': '{session ?? ""}'}}, 'behavior': {{'baseline_magnet_intensity': 63.0, 'is_auto_clamp_enabled': {(autoClamp ? "True" : "False")}}}, 'alarms': [], 'detectors': []}}",
         new ApiSystemStatus
         {
             ApplicationMode = ApiApplicationMode.InTraining,
@@ -179,6 +190,7 @@ internal static class Rows
                 ReachStatusTotal = new ApiReachStatus { PelletsPresented = presented },
                 ReachStatusDay = new ApiReachStatus { PelletsPresented = dayPresented }
             },
-            Project = new ApiProjectStatus { DayPath = $"/data/{day:yyyyMMdd}/agx003", TrialId = 1, SessionId = session ?? "" }
+            Project = new ApiProjectStatus { DayPath = $"/data/{day:yyyyMMdd}/agx003", TrialId = 1, SessionId = session ?? "" },
+            Behavior = new ApiBehaviorStatus { BaselineMagnetIntensity = 63.0, IsAutoClampEnabled = autoClamp }
         });
 }

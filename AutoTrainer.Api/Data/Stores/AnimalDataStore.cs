@@ -16,6 +16,10 @@ public sealed record TrialEventValues(string SessionId, int TrialId, string? Bat
     public string? Error { get; init; }
     public string? Location { get; init; }
     public string? PelletShiftJson { get; init; }
+
+    // Set on TrialStarted and TrialCaptureEnded only: whether autoclamp has been enabled during the trial so far,
+    // null when unknown.
+    public bool? AutoClampEnabled { get; init; }
 }
 
 // Every scalar an auto-clamp event can carry. None of the four events carries a session_id: SessionId is the
@@ -38,10 +42,10 @@ public readonly record struct TrialFilter(bool? AnalysisPerformed);
 
 // Session list/count filters. All are optional and combine with AND. Since is on FirstEventAt, the earliest event time (null = no window).
 //
-// The four Require*Trial flags constrain a SINGLE trial: with several set, the session must contain at least one
-// trial satisfying all of them at once, not one trial per flag. RequireReachesTrial means at least one right-hand
-// hand reach, the same rows TrialDto.RightHandReachEventCount counts. False means "no constraint", never "must
-// lack".
+// The four Require*Trial flags and AutoClampEvasion constrain a SINGLE trial: with several set, the session must
+// contain at least one trial satisfying all of them at once, not one trial per condition. RequireReachesTrial means
+// at least one right-hand hand reach, the same rows TrialDto.RightHandReachEventCount counts. False or null means "no
+// constraint", never "must lack".
 //
 // RequireAnalyzedTrials tests the session-level AnalysisTrialCount reported by the session-ended event, so a
 // session that never ended (null count) does not match. LongerThanSeconds is strict (EndedAt - StartedAt > value)
@@ -54,10 +58,12 @@ public readonly record struct SessionFilter(
     bool RequireRightHandSeenTrial = false,
     bool RequireReachesTrial = false,
     bool RequireAnalyzedTrials = false,
-    double? LongerThanSeconds = null)
+    double? LongerThanSeconds = null,
+    AutoClampEvasion? AutoClampEvasion = null)
 {
     public bool RequiresQualifyingTrial =>
-        RequirePelletSeenTrial || RequireAnimalSeenTrial || RequireRightHandSeenTrial || RequireReachesTrial;
+        RequirePelletSeenTrial || RequireAnimalSeenTrial || RequireRightHandSeenTrial || RequireReachesTrial
+        || AutoClampEvasion is not null;
 }
 
 // Sort fields the trials-by-session queries understand (both the /trials list and the session expand=trials
@@ -397,9 +403,12 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         if (conflicts.Count == 0)
             await db.SaveChangesAsync(ct);
 
-        return (new SessionSummaryDto(session.Identifier, session.StartedAt, session.EndedAt,
-            session.IsAnalysisDeferred, session.CaptureTrialCount, session.AnalysisTrialCount,
-            session.FailedTrialCount), WriteResult.From(conflicts).Conflict);
+        // The trial counts are queries over stored rows, so the summary is read back rather than built from the
+        // tracked session.
+        var summary = await ProjectSessions(db, db.Sessions.AsNoTracking().Where(s => s.Identifier == sessionId))
+            .FirstOrDefaultAsync(ct);
+
+        return (summary, WriteResult.From(conflicts).Conflict);
     }, ct);
 
     // --- Batch analysis -----------------------------------------------------------------------------
@@ -510,6 +519,16 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             }
         }
 
+        // Enabled is final once seen, so TrialStarted may record it; only the end of the capture can say autoclamp
+        // was off throughout. The value is derived from context, so on an equal time a difference is a correction,
+        // not a conflict, and unknown never replaces a known state. Call before the event's own time is stored.
+        void AutoClampState(DateTime? stored)
+        {
+            if (values.AutoClampEnabled is { } enabled && Compare(stored, when) != Order.Older
+                && (enabled || kind == ApiEventKind.TrialCaptureEnded))
+                trial.AutoClampEnabled = enabled;
+        }
+
         // First-seen wins: these may fire more than once, and the earliest sighting is the one that counts --
         // even when a load supplies it after a later one.
         static bool Earlier(DateTime? stored, DateTime when) => stored is null || when < stored;
@@ -517,6 +536,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         switch (kind)
         {
             case ApiEventKind.TrialStarted:
+                AutoClampState(trial.StartedAt);
                 Family(trial.StartedAt, trial.Reason, values.Reason, nameof(trial.Reason),
                     () => { trial.StartedAt = when; trial.Reason = values.Reason; });
                 break;
@@ -526,6 +546,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
                 break;
 
             case ApiEventKind.TrialCaptureEnded:
+                AutoClampState(trial.CaptureEndedAt);
                 Time(trial.CaptureEndedAt, w => trial.CaptureEndedAt = w);
                 break;
 
@@ -1079,25 +1100,52 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
     // projected here: that is a correlated collection subquery across the optional IntertrialResult reference,
     // which EF can only express as SQL APPLY -- and SQLite has no APPLY, in either the guarded or the
     // unguarded form. Hence the separate round trip.
-    private static readonly Expression<Func<Entities.Trial, TrialDto>> ProjectTrial = t => new TrialDto(
-        t.Identifier, t.BatchAnalysis != null ? t.BatchAnalysis.Identifier : null, t.Reason, t.Result,
-        t.StartedAt, t.PelletPresentedAt, t.PelletSeenAt, t.AnimalSeenAt, t.RightHandSeenAt, t.CaptureEndedAt,
-        t.EndedAt, t.IntertrialSegmentationBeginAt, t.IntertrialSegmentationEndAt, t.IntertrialSegmentationError,
-        t.IntertrialSegmentationSaveAt, t.IntertrialSegmentationSaveLocation, t.IntertrialSegmentationSaveError,
-        t.IntertrialDetectionBeginAt, t.IntertrialDetectionEndAt, t.IntertrialDetectionError,
-        t.IntertrialDetectionSaveAt, t.IntertrialDetectionSaveLocation, t.IntertrialDetectionSaveError,
-        t.IntertrialPelletShift,
-        t.IntertrialResult != null
-            ? t.IntertrialResult.HandReachEvents.Count(r => r.Method == ReachEventMethod.RightHandCode)
+    private static readonly Expression<Func<JudgedTrial, TrialDto>> ProjectTrial = j => new TrialDto(
+        j.Trial.Identifier, j.Trial.BatchAnalysis != null ? j.Trial.BatchAnalysis.Identifier : null,
+        j.Trial.Reason, j.Trial.Result,
+        j.Trial.StartedAt, j.Trial.PelletPresentedAt, j.Trial.PelletSeenAt, j.Trial.AnimalSeenAt,
+        j.Trial.RightHandSeenAt, j.Trial.CaptureEndedAt, j.Trial.EndedAt,
+        j.Trial.IntertrialSegmentationBeginAt, j.Trial.IntertrialSegmentationEndAt,
+        j.Trial.IntertrialSegmentationError, j.Trial.IntertrialSegmentationSaveAt,
+        j.Trial.IntertrialSegmentationSaveLocation, j.Trial.IntertrialSegmentationSaveError,
+        j.Trial.IntertrialDetectionBeginAt, j.Trial.IntertrialDetectionEndAt,
+        j.Trial.IntertrialDetectionError, j.Trial.IntertrialDetectionSaveAt,
+        j.Trial.IntertrialDetectionSaveLocation, j.Trial.IntertrialDetectionSaveError,
+        j.Trial.IntertrialPelletShift,
+        j.Trial.IntertrialResult != null
+            ? j.Trial.IntertrialResult.HandReachEvents.Count(r => r.Method == ReachEventMethod.RightHandCode)
             : 0,
-        t.RawReachEvents.Count,
-        t.IntertrialResult != null ? t.IntertrialResult.HandReachEvents.Count : 0,
-        t.IntertrialResult != null ? t.IntertrialResult.OtherReachEvents.Count : 0,
-        t.IntertrialResult != null ? (int?)t.IntertrialResult.FoodConsumed : null,
-        t.IntertrialResult != null ? (int?)t.IntertrialResult.SuccessfulReaches : null,
-        t.IntertrialResult != null ? (int?)t.IntertrialResult.TotalReaches : null,
-        t.IntertrialResult != null ? t.IntertrialResult.RhMaxVpList : null,
+        j.Trial.RawReachEvents.Count,
+        j.Trial.IntertrialResult != null ? j.Trial.IntertrialResult.HandReachEvents.Count : 0,
+        j.Trial.IntertrialResult != null ? j.Trial.IntertrialResult.OtherReachEvents.Count : 0,
+        j.Trial.IntertrialResult != null ? (int?)j.Trial.IntertrialResult.FoodConsumed : null,
+        j.Trial.IntertrialResult != null ? (int?)j.Trial.IntertrialResult.SuccessfulReaches : null,
+        j.Trial.IntertrialResult != null ? (int?)j.Trial.IntertrialResult.TotalReaches : null,
+        j.Trial.IntertrialResult != null ? j.Trial.IntertrialResult.RhMaxVpList : null,
+        j.Trial.AutoClampEnabled, j.AutoClampEngaged, j.Evasion,
         null);
+
+    // Session projection shared by the list, the detail and the SessionEnded summary, so all three report the same
+    // counts.
+    private static IQueryable<SessionSummaryDto> ProjectSessions(AnimalDbContext db,
+        IQueryable<Entities.Session> sessions)
+    {
+        var judged = db.Trials.Judge(db);
+
+        return sessions
+            .Select(s => new
+            {
+                Session = s,
+                IsJudged = judged.Any(j => j.Trial.SessionId == s.Id && j.Evasion != null),
+                Confirmed = judged.Count(j => j.Trial.SessionId == s.Id && j.Evasion == AutoClampEvasion.Confirmed),
+                Undetermined = judged.Count(j => j.Trial.SessionId == s.Id
+                    && j.Evasion == AutoClampEvasion.Undetermined)
+            })
+            .Select(x => new SessionSummaryDto(x.Session.Identifier, x.Session.StartedAt, x.Session.EndedAt,
+                x.Session.IsAnalysisDeferred, x.Session.CaptureTrialCount, x.Session.AnalysisTrialCount,
+                x.Session.FailedTrialCount, x.IsJudged ? (int?)x.Confirmed : null,
+                x.IsJudged ? (int?)x.Undetermined : null, x.Session.AutoClampAttempts.Count));
+    }
 
     // Fills RightHandReaches on an already-materialised set of trials, keyed by the trial's Identifier --
     // unique within a session, and every caller is session-scoped. A trial with no result (or no matching
@@ -1288,16 +1336,19 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         var total = await q.CountAsync(ct);
 
-        // Sort by StartedAt desc (SQLite orders NULLs last under DESC — no-start sessions fall to the bottom).
-        var items = await q
-            .OrderByDescending(s => s.StartedAt).ThenByDescending(s => s.Id)
-            .Skip(page.Skip).Take(page.PageSize)
-            .Select(s => new SessionSummaryDto(s.Identifier, s.StartedAt, s.EndedAt, s.IsAnalysisDeferred,
-                s.CaptureTrialCount, s.AnalysisTrialCount, s.FailedTrialCount))
+        // The page is chosen before it is projected: in one SELECT, SQLite would compute the projection's counts for
+        // every session and only then sort and cut.
+        var pageIds = NewestFirst(q).Skip(page.Skip).Take(page.PageSize).Select(s => s.Id);
+        var items = await ProjectSessions(db,
+                NewestFirst(db.Sessions.AsNoTracking().Where(s => pageIds.Contains(s.Id))))
             .ToListAsync(ct);
 
         return new PagedResult<SessionSummaryDto>(items, page.Page, page.PageSize, total);
     }
+
+    // SQLite orders NULLs last under DESC, so sessions with no start fall to the bottom.
+    private static IQueryable<Entities.Session> NewestFirst(IQueryable<Entities.Session> q) =>
+        q.OrderByDescending(s => s.StartedAt).ThenByDescending(s => s.Id);
 
     public async Task<int> CountSessionsAsync(string identifier, SessionFilter filter, CancellationToken ct = default)
     {
@@ -1336,6 +1387,8 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
             if (filter.RequireReachesTrial)
                 trials = trials.Where(t => t.IntertrialResult != null
                     && t.IntertrialResult.HandReachEvents.Any(r => r.Method == ReachEventMethod.RightHandCode));
+            if (filter.AutoClampEvasion is { } evasion)
+                trials = trials.Judge(db).Where(j => j.Evasion == evasion).Select(j => j.Trial);
 
             q = q.Where(x => trials.Any(t => t.SessionId == x.Id));
         }
@@ -1351,24 +1404,27 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         await using var db = factory.Create(identifier);
 
-        var s = await db.Sessions.AsNoTracking().FirstOrDefaultAsync(x => x.Identifier == sessionId, ct);
-        if (s is null)
+        var sid = await db.Sessions.Where(x => x.Identifier == sessionId)
+            .Select(x => (int?)x.Id).FirstOrDefaultAsync(ct);
+        if (sid is null)
             return null;
+
+        var s = await ProjectSessions(db, db.Sessions.AsNoTracking().Where(x => x.Id == sid.Value)).FirstAsync(ct);
 
         IReadOnlyList<TrialDto>? trials = null;
         if (expand.Trials)
         {
-            var tq = TrialSort.Apply(db.Trials.AsNoTracking().Where(t => t.SessionId == s.Id), trialSort);
-            var rows = await tq.Select(ProjectTrial).ToListAsync(ct);
+            var tq = TrialSort.Apply(db.Trials.AsNoTracking().Where(t => t.SessionId == sid.Value), trialSort);
+            var rows = await tq.Judge(db).Select(ProjectTrial).ToListAsync(ct);
             trials = expand.TrialsRightHandReaches
-                ? await WithRightHandReachesAsync(db, s.Id, rows, ct)
+                ? await WithRightHandReachesAsync(db, sid.Value, rows, ct)
                 : rows;
         }
 
         IReadOnlyList<BatchAnalysisDto>? batches = null;
         if (expand.Batches)
         {
-            batches = await db.BatchAnalyses.AsNoTracking().Where(b => b.SessionId == s.Id)
+            batches = await db.BatchAnalyses.AsNoTracking().Where(b => b.SessionId == sid.Value)
                 .OrderByDescending(b => b.StartedAt).ThenByDescending(b => b.Id)
                 .Select(b => new BatchAnalysisDto(b.Identifier, b.StartedAt, b.EndedAt,
                     b.AnalysisTrialCount, b.FailedTrialCount))
@@ -1376,7 +1432,8 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
         }
 
         return new SessionDetailDto(s.Identifier, s.StartedAt, s.EndedAt, s.IsAnalysisDeferred,
-            s.CaptureTrialCount, s.AnalysisTrialCount, s.FailedTrialCount, trials, batches);
+            s.CaptureTrialCount, s.AnalysisTrialCount, s.FailedTrialCount, s.AutoClampEvasionCount,
+            s.AutoClampUndeterminedCount, s.AutoClampAttemptCount, trials, batches);
     }
 
     public async Task<PagedResult<TrialDto>> GetTrialsAsync(string identifier, string sessionId,
@@ -1398,7 +1455,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         var items = await TrialSort.Apply(q, sort)
             .Skip(page.Skip).Take(page.PageSize)
-            .Select(ProjectTrial)
+            .Judge(db).Select(ProjectTrial)
             .ToListAsync(ct);
 
         return new PagedResult<TrialDto>(items, page.Page, page.PageSize, total);
@@ -1449,7 +1506,7 @@ public partial class AnimalDataStore(IAnimalDbContextFactory factory, ISqliteSto
 
         var trial = await db.Trials.AsNoTracking()
             .Where(t => t.SessionId == sid.Value && t.Identifier == trialId)
-            .Select(ProjectTrial)
+            .Judge(db).Select(ProjectTrial)
             .FirstOrDefaultAsync(ct);
 
         if (trial is null || !expandRightHandReaches)

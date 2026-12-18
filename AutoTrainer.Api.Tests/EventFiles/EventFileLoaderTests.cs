@@ -1,8 +1,10 @@
 using System.Text.Json;
 using AutoTrainer.Api.ApiTypes;
 using AutoTrainer.Api.CommandQueue;
+using AutoTrainer.Api.Contracts;
 using AutoTrainer.Api.Data;
 using AutoTrainer.Api.Data.Stores;
+using AutoTrainer.Api.Endpoints;
 using AutoTrainer.Api.EventFiles;
 using AutoTrainer.Api.Hub;
 using AutoTrainer.Api.Models;
@@ -94,6 +96,7 @@ public class EventFileLoaderTests
     [
         Rows.SessionStarted(L(hour, 0, 0, 100), s),
         Rows.TrialStarted(L(hour, 0, 1), s, 1),
+        Rows.TrialCaptureEnded(L(hour, 0, 4), s, 1),
         Rows.TrialEnded(L(hour, 0, 5), s, 1),
         Rows.BatchStarted(L(hour, 0, 6), s, Batch + hour),
         Rows.IntertrialResponse(L(hour, 0, 7), s, 1, Batch + hour),
@@ -106,7 +109,7 @@ public class EventFileLoaderTests
         rig.Files.Write(Day,
         [
             Rows.DayStarted(L(0, 0), Day),
-            Rows.Status(L(0, 0, 10), Mouse, null, Day, 100, 0),
+            Rows.Status(L(0, 0, 10), Mouse, null, Day, 100, 0, autoClamp: true),
             Rows.AnimalSelected(L(0, 0, 20), Mouse),
             .. CompleteSession(S1, 1),
             Rows.Clamp(L(2, 0, 1), ApiEventKind.AutoClampEngaged, 100),
@@ -158,6 +161,108 @@ public class EventFileLoaderTests
         await rig.LoadAsync(Day);
 
         Assert.Equal(before, await SnapshotAsync(rig));
+    }
+
+    private static FixtureRow[] Trial(int hour, int trial, string session = S1) =>
+    [
+        Rows.TrialStarted(L(hour, 0, 1), session, trial),
+        Rows.TrialCaptureEnded(L(hour, 0, 5), session, trial)
+    ];
+
+    // Events in, session filter out. Either path alone finds the session whose trial engaged nothing (S1), and not
+    // the one whose trial did (S2).
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEvasion_IsFoundFromLiveEventsAlone_AndFromALoadAlone(bool live)
+    {
+        using var rig = new LoaderRig();
+        FixtureRow[] day =
+        [
+            Rows.Status(L(0, 0, 10), Mouse, null, Day, 100, 0, autoClamp: true),
+            Rows.SessionStarted(L(0, 59), S1), .. Trial(1, 1),
+            Rows.IntertrialResponse(L(1, 10), S1, 1, Batch, food: 1), Rows.SessionEnded(L(1, 20), S1),
+            Rows.SessionStarted(L(1, 59), S2), .. Trial(2, 1, S2)[..1],
+            Rows.Clamp(L(2, 0, 2), ApiEventKind.AutoClampEngaged, 100),
+            Rows.Clamp(L(2, 0, 4), ApiEventKind.AutoClampDisengaged, 63), .. Trial(2, 1, S2)[1..],
+            Rows.IntertrialResponse(L(2, 10), S2, 1, Batch, food: 1), Rows.SessionEnded(L(2, 20), S2)
+        ];
+        rig.Files.Write(Day, day);
+
+        if (live)
+            await RaiseLiveAsync(rig.Device, day);
+        else
+            await rig.LoadAsync(Day);
+
+        var found = await rig.Stores.Animal.GetSessionsAsync(Mouse,
+            new SessionFilter(AutoClampEvasion: AutoClampEvasion.Confirmed), PageRequest.From(null, null));
+        var session = Assert.Single(found.Items);
+        Assert.Equal((S1, 1, 0, 0), (session.Identifier, session.AutoClampEvasionCount,
+            session.AutoClampUndeterminedCount, session.AutoClampAttemptCount));
+    }
+
+    private static async Task<List<bool?>> AutoClampStatesAsync(LoaderRig rig)
+    {
+        await using var db = rig.Animal();
+        return await db.Trials.OrderBy(t => t.Identifier).Select(t => t.AutoClampEnabled).ToListAsync();
+    }
+
+    // Live missed the setting before trial 1 and the switch-off before trial 3; the files have both.
+    [Fact]
+    public async Task AutoClampState_IsFilledInAndCorrectedByALoad_WithoutAConflict()
+    {
+        using var rig = new LoaderRig();
+        var learned = Rows.Status(L(0, 0, 10), Mouse, null, Day, 100, 0, autoClamp: true);
+        var turnedOff = Rows.AutoClampEnabled(L(2, 30), false);
+        FixtureRow[] day =
+        [
+            learned, Rows.AnimalSelected(L(0, 0, 20), Mouse), Rows.SessionStarted(L(0, 30), S1),
+            .. Trial(1, 1), Rows.AutoClampEnabled(L(1, 30), true), .. Trial(2, 2), turnedOff, .. Trial(3, 3),
+            Rows.SessionEnded(L(4, 0), S1)
+        ];
+        rig.Files.Write(Day, day);
+
+        await RaiseLiveAsync(rig.Device, day.Where(r => r != learned && r != turnedOff));
+        Assert.Equal([null, true, true], await AutoClampStatesAsync(rig));
+
+        var result = await rig.LoadAsync(Day);
+
+        Assert.Empty(result.Conflicts);
+        Assert.Equal([true, true, false], await AutoClampStatesAsync(rig));
+    }
+
+    [Fact]
+    public async Task AutoClampState_KnownLive_SurvivesALoadThatCannotTell()
+    {
+        using var rig = new LoaderRig();
+        FixtureRow[] day =
+        [
+            Rows.AnimalSelected(L(0, 0, 20), Mouse), Rows.SessionStarted(L(0, 30), S1), .. Trial(1, 1),
+            Rows.SessionEnded(L(4, 0), S1)
+        ];
+        rig.Files.Write(Day, day);
+        await RaiseLiveAsync(rig.Device, [Rows.AutoClampEnabled(L(0, 0, 10), false), .. day]);
+        Assert.Equal([false], await AutoClampStatesAsync(rig));
+
+        await rig.LoadAsync(Day);
+
+        Assert.Equal([false], await AutoClampStatesAsync(rig));
+    }
+
+    [Fact]
+    public async Task AutoClampState_IsUnknownAfterAProducerRestart_UntilTheNextReport()
+    {
+        using var rig = new LoaderRig();
+        rig.Files.Write(Day,
+        [
+            Rows.Status(L(0, 0, 10), Mouse, null, Day, 100, 0, autoClamp: false), Rows.SessionStarted(L(0, 30), S1),
+            .. Trial(1, 1), Rows.ApplicationLaunched(L(1, 30)), .. Trial(2, 2),
+            Rows.Status(L(2, 30), Mouse, S1, Day, 100, 0, autoClamp: true), .. Trial(3, 3), Rows.SessionEnded(L(4, 0), S1)
+        ]);
+
+        await rig.LoadAsync(Day);
+
+        Assert.Equal([false, null, true], await AutoClampStatesAsync(rig));
     }
 
     private static async Task<string> SnapshotAsync(LoaderRig rig)

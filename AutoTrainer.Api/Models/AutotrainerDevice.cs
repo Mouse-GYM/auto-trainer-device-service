@@ -61,8 +61,9 @@ public partial class AutotrainerDevice
     private AnimalNotes _animalNotes = AnimalNotes.Empty;
     private string? _animalNotesId;
 
-    // The recording context (selected animal, auto-clamp session, day attribution, open auto-clamp attempts),
-    // committed at the same points as the model state. A field, not a property: GET /device serializes this object.
+    // The recording context (selected animal, auto-clamp session, day attribution, open auto-clamp attempts, the
+    // current trial's autoclamp state), committed at the same points as the model state. A field, not a property: GET
+    // /device serializes this object.
     private readonly RecordingContextTracker _recording;
 
     private readonly IEventRecorder _recorder;
@@ -230,6 +231,7 @@ public partial class AutotrainerDevice
             if (shouldRequestConfig)
             {
                 _recording.ResetSessionLifecycle();
+                _recording.ForgetAutoClampEnabled();
 
                 LogConfigurationOutOfDate();
 
@@ -319,6 +321,24 @@ public partial class AutotrainerDevice
                         _recording.SessionEnded(ctx.SessionId);
                     break;
                 }
+            case ApiEventKind.TrialStarted:
+                {
+                    if (payload is ApiTrialStartedPayload ctx)
+                        _recording.TrialStarted(ctx.SessionId, ctx.TrialId);
+                    break;
+                }
+            case ApiEventKind.TrialCaptureEnded:
+                {
+                    if (payload is ApiSessionTrialPayload ctx)
+                        _recording.TrialCaptureEnded(ctx.SessionId, ctx.TrialId);
+                    break;
+                }
+            case ApiEventKind.ApplicationLaunched:
+            case ApiEventKind.ApplicationTerminating:
+                {
+                    _recording.ForgetAutoClampEnabled();
+                    break;
+                }
             case ApiEventKind.LoadCellEngagedChanged:
                 {
                     if (payload is ApiIsEngagedPayload ctx)
@@ -363,6 +383,7 @@ public partial class AutotrainerDevice
                     if (payload is ApiIsEnabledPayload ctx)
                     {
                         Behavior.IsAutoClampEnabled = ctx.IsEnabled;
+                        _recording.ObserveAutoClampEnabled(ctx.IsEnabled);
                         await _hubContext.Clients.All.BehaviorChanged(Behavior);
                     }
                     break;
@@ -403,7 +424,12 @@ public partial class AutotrainerDevice
             case ApiEventKind.SystemStatus:
                 {
                     if (payload is ApiSystemStatus ctx)
+                    {
+                        // Not in OnSystemStatusChangedAsync, which a GetStatus response also reaches: the recorded
+                        // state comes from events only, so that a load derives the same one.
+                        _recording.ObserveAutoClampEnabled(ctx.Behavior.IsAutoClampEnabled);
                         await OnSystemStatusChangedAsync(ctx);
+                    }
                     break;
                 }
             case ApiEventKind.DayStarted:

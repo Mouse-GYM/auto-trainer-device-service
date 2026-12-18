@@ -17,7 +17,7 @@ public class EventRecorderTests
     private static readonly DateOnly Day = new(2026, 11, 4);
     private static readonly EventIdentity Attempt = new(Id.OccurredAt.AddSeconds(-5), 41);
 
-    private static readonly RecordingContext Context = new("mouse-1", Session, true, Day, Attempt);
+    private static readonly RecordingContext Context = new("mouse-1", Session, true, Day, Attempt, true);
 
     private readonly Mock<IAnimalDataStore> _animal = new();
     private readonly Mock<IDeviceDataStore> _device = new();
@@ -70,10 +70,35 @@ public class EventRecorderTests
         Assert.Contains("Kind", result.Conflict);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task AutoClampState_IsRecordedOnTrialStartedAndTrialCaptureEnded_Only(bool? enabled)
+    {
+        var context = Context with { TrialAutoClampEnabled = enabled };
+        var trial = new ApiSessionTrialPayload { SessionId = Session, TrialId = 3 };
+
+        await Record(ApiEventKind.TrialStarted, new ApiTrialStartedPayload { SessionId = Session, TrialId = 3 },
+            context);
+        await Record(ApiEventKind.TrialCaptureEnded, trial, context);
+        await Record(ApiEventKind.TrialPelletPresented, trial, context);
+        await Record(ApiEventKind.TrialEnded, new ApiTrialEndedPayload { SessionId = Session, TrialId = 3 }, context);
+
+        VerifyTrial(ApiEventKind.TrialStarted, enabled);
+        VerifyTrial(ApiEventKind.TrialCaptureEnded, enabled);
+        VerifyTrial(ApiEventKind.TrialPelletPresented, null);
+        VerifyTrial(ApiEventKind.TrialEnded, null);
+
+        void VerifyTrial(ApiEventKind kind, bool? expected) => _animal.Verify(s => s.ApplyTrialEventAsync("mouse-1",
+            kind, It.Is<TrialEventValues>(v => v.AutoClampEnabled == expected), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
     [Fact]
     public async Task SessionEvents_GoToTheContextAnimal_AndSessionEndedSurfacesTheSummary()
     {
-        var summary = new SessionSummaryDto(Session, null, null, true, 1, 1, 0);
+        var summary = new SessionSummaryDto(Session, null, null, true, 1, 1, 0, 0, 0, 0);
         _animal.Setup(s => s.ApplySessionEndedAsync("mouse-1", Session, Id.OccurredAt, 1, 1, 0,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync((summary, (string?)null));

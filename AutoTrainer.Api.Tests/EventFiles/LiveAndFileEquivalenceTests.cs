@@ -27,12 +27,13 @@ public class LiveAndFileEquivalenceTests
     private static readonly FixtureRow MissedEngaged = Rows.Clamp(L(2, 6), ApiEventKind.AutoClampEngaged, 90);
     private static readonly FixtureRow MissedSessionStart = Rows.SessionStarted(L(2, 0), S2);
     private static readonly FixtureRow MissedDayStarted = Rows.DayStarted(L(0, 0), Day);
+    private static readonly FixtureRow MissedAutoClampOff = Rows.AutoClampEnabled(L(1, 13), false);
 
     private static readonly FixtureRow Alarm = Rows.Alarm(L(1, 11), true);
 
     private static readonly FixtureRow[] Script =
     [
-        Rows.Status(L(0, 0, 500), A, null, Day.AddDays(-1), 10, 3),
+        Rows.Status(L(0, 0, 500), A, null, Day.AddDays(-1), 10, 3, autoClamp: true),
         Rows.DayReachCount(L(0, 0, 600), 1),
         MissedDayStarted,
         Rows.DayReachCount(L(0, 2), 1),
@@ -43,6 +44,7 @@ public class LiveAndFileEquivalenceTests
         Rows.Tone(L(1, 3)),
         Rows.Clamp(L(1, 4), ApiEventKind.AutoClampPreDisengage, 20),
         Rows.Clamp(L(1, 5), ApiEventKind.AutoClampDisengaged, 63),
+        Rows.TrialCaptureEnded(L(1, 5, 500), S1, 1),
         Rows.TrialEnded(L(1, 6), S1, 1),
         MissedBatchStart,
         Rows.IntertrialResponse(L(1, 8), S1, 1, B1),
@@ -52,6 +54,7 @@ public class LiveAndFileEquivalenceTests
         // The same millisecond, told apart by index alone.
         Rows.Alarm(L(1, 11), false) with { Index = Alarm.Index + 1 },
         Rows.SessionEnded(L(1, 12), S1),
+        MissedAutoClampOff,
         MissedSessionStart,
         // A round trip between animals inside one attempt: A, Engaged, B, A, Disengaged.
         Rows.Clamp(L(2, 1), ApiEventKind.AutoClampEngaged, 100),
@@ -62,12 +65,21 @@ public class LiveAndFileEquivalenceTests
         MissedEngaged,
         Rows.Clamp(L(2, 7), ApiEventKind.AutoClampDisengaged, 60),
         Rows.TrialStarted(L(2, 8), S2, 2),
+        Rows.TrialCaptureEnded(L(2, 8, 500), S2, 2),
         MissedTrialEvent,
+        // A relaunch leaves the setting unknown until it is reported again, here in the middle of the trial.
+        Rows.ApplicationLaunched(L(2, 9, 100)),
+        Rows.TrialStarted(L(2, 9, 200), S2, 3),
+        Rows.AutoClampEnabled(L(2, 9, 300), true),
+        Rows.TrialCaptureEnded(L(2, 9, 400), S2, 3),
         Rows.SessionEnded(L(2, 10), S2)
     ];
 
     private static readonly FixtureRow[] Gaps =
-        [MissedCount, MissedTrialEvent, MissedBatchStart, MissedEngaged, MissedSessionStart, MissedDayStarted];
+    [
+        MissedCount, MissedTrialEvent, MissedBatchStart, MissedEngaged, MissedSessionStart, MissedDayStarted,
+        MissedAutoClampOff
+    ];
 
     [Fact]
     public async Task LiveAndFile_LeaveTheSameDatabase_AndAFileLoadAfterLiveChangesNothing()

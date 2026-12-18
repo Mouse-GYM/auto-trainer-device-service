@@ -160,7 +160,7 @@ public class AutotrainerDeviceAnimalEventTests
         var (device, _, clients, _, animalStore) = Build();
         await SelectAnimalAsync(device);
 
-        var summary = new SessionSummaryDto(SessionA, null, null, false, 5, 4, 1);
+        var summary = new SessionSummaryDto(SessionA, null, null, false, 5, 4, 1, 0, 0, 0);
         animalStore.Setup(s => s.ApplySessionEndedAsync("mouse-1", SessionA, It.IsAny<DateTime>(),
                 5, 4, 1, It.IsAny<CancellationToken>()))
             .ReturnsAsync((summary, (string?)null));

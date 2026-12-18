@@ -26,6 +26,10 @@ public class Trial : SoftDeleteEntity
     public DateTime? CaptureEndedAt { get; set; }
     public DateTime? EndedAt { get; set; }
 
+    // Whether autoclamp was enabled at any point from the trial's start to the end of its capture. Null when the
+    // service never learned the setting for this trial; never read null as false.
+    public bool? AutoClampEnabled { get; set; }
+
     public DateTime? IntertrialSegmentationBeginAt { get; set; }
     public DateTime? IntertrialSegmentationEndAt { get; set; }
     public string? IntertrialSegmentationError { get; set; }

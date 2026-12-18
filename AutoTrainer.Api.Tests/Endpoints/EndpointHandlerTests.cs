@@ -1,7 +1,9 @@
 using AutoTrainer.Api.ApiTypes;
 using AutoTrainer.Api.Contracts;
+using AutoTrainer.Api.Data.Stores;
 using AutoTrainer.Api.Endpoints;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Moq;
 using Xunit;
 
 namespace AutoTrainer.Api.Tests.Endpoints;
@@ -79,7 +81,7 @@ public class EndpointHandlerTests
         // Window parsing runs before any resolution/store access, so the collaborators are never touched.
         var result = await SessionEndpoints.GetSessionsCount(within: "banana", animal: null,
             isAnalysisDeferred: null, requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null,
-            requireReaches: null, requireAnalyzedTrials: null, longerThanSeconds: null,
+            requireReaches: null, requireAnalyzedTrials: null, longerThanSeconds: null, autoClampEvasion: null,
             device: null!, store: null!, storage: null!, ct: CancellationToken.None);
         Assert.IsType<BadRequest<string>>(result);
     }
@@ -92,9 +94,55 @@ public class EndpointHandlerTests
     {
         var result = await SessionEndpoints.GetSessions(within: null, animal: null, isAnalysisDeferred: null,
             requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null, requireReaches: null,
-            requireAnalyzedTrials: null, longerThanSeconds: longerThanSeconds, page: null, pageSize: null,
-            device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+            requireAnalyzedTrials: null, longerThanSeconds: longerThanSeconds, autoClampEvasion: null, page: null,
+            pageSize: null, device: null!, store: null!, storage: null!, ct: CancellationToken.None);
         Assert.IsType<BadRequest<string>>(result);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("0")]
+    [InlineData("maybe")]
+    [InlineData("confirmed,undetermined")]
+    public async Task GetSessions_InvalidAutoClampEvasion_ReturnsBadRequest(string autoClampEvasion)
+    {
+        var list = await SessionEndpoints.GetSessions(within: null, animal: null, isAnalysisDeferred: null,
+            requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null, requireReaches: null,
+            requireAnalyzedTrials: null, longerThanSeconds: null, autoClampEvasion: autoClampEvasion, page: null,
+            pageSize: null, device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+        Assert.IsType<BadRequest<string>>(list);
+
+        var count = await SessionEndpoints.GetSessionsCount(within: null, animal: null, isAnalysisDeferred: null,
+            requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null, requireReaches: null,
+            requireAnalyzedTrials: null, longerThanSeconds: null, autoClampEvasion: autoClampEvasion,
+            device: null!, store: null!, storage: null!, ct: CancellationToken.None);
+        Assert.IsType<BadRequest<string>>(count);
+    }
+
+    [Theory]
+    [InlineData("confirmed", AutoClampEvasion.Confirmed)]
+    [InlineData("Undetermined", AutoClampEvasion.Undetermined)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public async Task GetSessions_PassesAutoClampEvasionToTheStore(string? raw, AutoClampEvasion? expected)
+    {
+        using var rig = new ReportTestRig(ReportTestRig.UtcMinus7);
+        await rig.SelectAsync("mouse-1", "Lingo");
+        var store = new Mock<IAnimalDataStore>();
+
+        await SessionEndpoints.GetSessions(within: null, animal: null, isAnalysisDeferred: null,
+            requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null, requireReaches: null,
+            requireAnalyzedTrials: null, longerThanSeconds: null, autoClampEvasion: raw, page: null, pageSize: null,
+            device: rig.Device, store: store.Object, storage: rig.Storage, ct: CancellationToken.None);
+        await SessionEndpoints.GetSessionsCount(within: null, animal: null, isAnalysisDeferred: null,
+            requirePelletSeen: null, requireAnimalSeen: null, requireRightHandSeen: null, requireReaches: null,
+            requireAnalyzedTrials: null, longerThanSeconds: null, autoClampEvasion: raw,
+            device: rig.Device, store: store.Object, storage: rig.Storage, ct: CancellationToken.None);
+
+        var filter = new SessionFilter(AutoClampEvasion: expected);
+        store.Verify(s => s.GetSessionsAsync("mouse-1", filter, It.IsAny<PageRequest>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        store.Verify(s => s.CountSessionsAsync("mouse-1", filter, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
